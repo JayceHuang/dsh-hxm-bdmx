@@ -1,0 +1,4 @@
+# dsh-local-model bundle patch: one package provides both the host half and the browser half.
+- insert:
+    - id: local-model
+      name: 'dsh-local-model'

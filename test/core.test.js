@@ -1,0 +1,239 @@
+import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
+import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { createServer } from 'node:http'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { test } from 'node:test'
+import { loadCatalog } from '../src/library.js'
+import { adoptFile, ensureBlob, modelSources } from '../src/download.js'
+import { budgets, fitModel, rankCatalog, systemReserve } from '../src/fit.js'
+import { parseNvidiaSmi } from '../src/hardware.js'
+import { providerRoute } from '../src/link.js'
+import { assetFor, ASSETS } from '../src/runtime.js'
+import { explain, serverArgs } from '../src/server.js'
+
+const G = 1024 ** 3
+const mac = ram => ({ ramBytes: ram * G, gpu: { kind: 'apple', vramBytes: 0 } })
+const nv = (vram, ram) => ({ ramBytes: ram * G, gpu: { kind: 'nvidia', vramBytes: vram * G } })
+const catalog = loadCatalog()
+
+test('catalog entries are complete and hashes look right', () => {
+  const ids = new Set()
+  for (const m of catalog) {
+    assert.ok(!ids.has(m.id), `duplicate ${m.id}`)
+    ids.add(m.id)
+    assert.ok(m.name && m.tagline && m.repo && m.rank > 0)
+    assert.match(m.revision, /^[0-9a-f]{40}$/, `${m.id}: pin a ModelScope commit`)
+    assert.ok(m.residentBytes > 0 && m.kvBytesPerToken > 0)
+    for (const f of m.files) {
+      assert.match(f.sha256, /^[0-9a-f]{64}$/)
+      assert.ok(f.size > 0)
+    }
+    const resident = m.files.filter(f => !f.onDemand).reduce((a, f) => a + f.size, 0)
+    assert.equal(resident, m.residentBytes, `${m.id}: residentBytes should equal the non on-demand files`)
+  }
+})
+
+test('recommendations follow memory size on Apple Silicon', () => {
+  assert.equal(rankCatalog(catalog, mac(8)).recommended, 'qwen3.5-4b-q4')
+  assert.equal(rankCatalog(catalog, mac(16)).recommended, 'qwen3.5-9b-q4')
+  assert.equal(rankCatalog(catalog, mac(64)).recommended, 'qwen4-35b-a3b-q4')
+  const q4 = catalog.find(m => m.id === 'qwen4-35b-a3b-q4')
+  assert.equal(fitModel(q4, mac(16)).level, 'no')
+  assert.equal(fitModel(q4, mac(64)).level, 'smooth')
+  assert.equal(fitModel(q4, mac(64)).context, 65536)
+})
+
+test('NVIDIA: models larger than VRAM spill into RAM and are marked slow', () => {
+  const q4 = catalog.find(m => m.id === 'qwen4-35b-a3b-q4')
+  assert.equal(fitModel(q4, nv(8, 32)).level, 'slow')
+  assert.equal(fitModel(q4, nv(8, 16)).level, 'no')
+  const small = catalog.find(m => m.id === 'qwen3.5-4b-q4')
+  assert.equal(fitModel(small, nv(8, 32)).level, 'smooth')
+})
+
+test('CPU only machines never get smooth', () => {
+  const { rows } = rankCatalog(catalog, { ramBytes: 32 * G, gpu: { kind: 'none' } })
+  assert.ok(rows.every(r => r.fit.level === 'slow' || r.fit.level === 'no'))
+})
+
+test('system reserve stays between 3 and 6 GB', () => {
+  assert.equal(systemReserve(8 * G), 3 * G)
+  assert.equal(systemReserve(16 * G), 4 * G)
+  assert.equal(systemReserve(128 * G), 6 * G)
+  assert.ok(budgets(mac(8)).fast > 4 * G)
+})
+
+test('nvidia-smi output parsing', () => {
+  const gpus = parseNvidiaSmi('NVIDIA GeForce RTX 5070 Ti, 16303\r\nNVIDIA GeForce RTX 3060, 12288\n')
+  assert.equal(gpus.length, 2)
+  assert.equal(gpus[0].name, 'NVIDIA GeForce RTX 5070 Ti')
+  assert.equal(gpus[0].vramBytes, 16303 * 1024 * 1024)
+  assert.deepEqual(parseNvidiaSmi('NVIDIA-SMI has failed'), [])
+})
+
+test('server arguments', () => {
+  const a = serverArgs({ modelPath: '/m.gguf', alias: 'x', port: 18080, context: 65536, gpuLayers: 'all', thinking: false })
+  assert.ok(a.includes('-ngl') && a.includes('999'))
+  assert.equal(a[a.indexOf('--host') + 1], '127.0.0.1')
+  assert.ok(a.includes('--chat-template-kwargs'))
+  const b = serverArgs({ modelPath: '/m.gguf', alias: 'x', port: 1, context: 16384, gpuLayers: 'auto', thinking: true })
+  assert.ok(!b.includes('-ngl') && !b.includes('--chat-template-kwargs'))
+  assert.equal(b[b.indexOf('--load-mode') + 1], 'none')
+  assert.ok(!a.includes('--load-mode'), 'a model that fits on the GPU keeps the default loading')
+})
+
+test('crash messages are explained in plain words', () => {
+  assert.match(explain('ggml_metal: error: Insufficient Memory'), /内存不够/)
+  assert.match(explain("llama_model_load: error loading model: unknown model architecture: 'qwen9'"), /版本太旧/)
+  assert.match(explain('0.09.840 W srv init', 'SIGKILL'), /意外关掉/)
+})
+
+test('provider route matches what llm-pi-ai expects', () => {
+  const r = providerRoute({ port: 18080, modelId: 'qwen4-35b-a3b-q4', name: 'n', context: 65536 })
+  assert.equal(r.api, 'openai-completions')
+  assert.equal(r.baseURL, 'http://127.0.0.1:18080/v1')
+  assert.equal(r.apiKeyEnv, 'DSH_LOCAL_MODEL_KEY')
+  assert.equal(r.models[0].contextWindow, 65536)
+})
+
+test('sources: ModelScope first, paths encoded per segment', () => {
+  const s = modelSources('unsloth/Qwen4-35B-A3B-GGUF', 'UD-Q4_K_XL/a b.gguf', 'abc123')
+  assert.match(s[0].url, /^https:\/\/modelscope\.cn\/models\/unsloth\/Qwen4-35B-A3B-GGUF\/resolve\/abc123\/UD-Q4_K_XL\/a%20b\.gguf$/)
+  assert.equal(s.length, 3)
+})
+
+test('sources: HF-only repos use the mirror first, both pinned to the revision', () => {
+  const s = modelSources('huihui-ai/X-GGUF', 'a.gguf', 'c4b902', 'hf')
+  assert.deepEqual(s.map(x => x.url), ['https://hf-mirror.com/huihui-ai/X-GGUF/resolve/c4b902/a.gguf', 'https://huggingface.co/huihui-ai/X-GGUF/resolve/c4b902/a.gguf'])
+})
+
+test('uncensored builds never outrank their official counterpart', () => {
+  for (const m of catalog.filter(x => x.uncensored)) {
+    assert.equal(m.source, 'hf', `${m.id}: uncensored builds come from Hugging Face`)
+    assert.match(m.revision, /^[0-9a-f]{40}$/)
+    const official = catalog.filter(x => !x.uncensored && x.family === m.family && x.residentBytes <= m.residentBytes * 1.2)
+    assert.ok(official.some(o => o.rank > m.rank), `${m.id}: an official model of similar size should rank higher`)
+  }
+  for (const gbs of [8, 16, 32, 64]) assert.ok(!catalog.find(m => m.id === rankCatalog(catalog, mac(gbs)).recommended).uncensored)
+})
+
+test('runtime assets exist for the supported platforms', () => {
+  assert.ok(assetFor('darwin', 'arm64'))
+  assert.ok(assetFor('win32', 'x64'))
+  assert.equal(assetFor('darwin', 'x64'), null)
+  for (const a of Object.values(ASSETS)) assert.match(a.sha256, /^[0-9a-f]{64}$/)
+})
+
+test('download resumes, verifies, falls back to the next source, and adopts local files', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'lm-test-'))
+  const body = Buffer.alloc(3 * 1024 * 1024, 7)
+  const sha = createHash('sha256').update(body).digest('hex')
+  let hits = 0
+  const srv = createServer((req, res) => {
+    hits++
+    if (req.url === '/bad') { res.statusCode = 500; return res.end() }
+    const m = /bytes=(\d+)-/.exec(req.headers.range || '')
+    const start = m ? Number(m[1]) : 0
+    res.statusCode = m ? 206 : 200
+    res.end(body.subarray(start))
+  })
+  await new Promise(r => srv.listen(0, '127.0.0.1', r))
+  const base = `http://127.0.0.1:${srv.address().port}`
+  try {
+    const blobs = join(dir, 'blobs')
+    // A partial file from an earlier interrupted download.
+    const { mkdir } = await import('node:fs/promises')
+    await mkdir(blobs, { recursive: true })
+    await writeFile(join(blobs, `${sha}.part`), body.subarray(0, 1024 * 1024))
+    const ac = new AbortController()
+    let got = 0
+    const out = await ensureBlob({ blobsDir: blobs, sha256: sha, size: body.length, signal: ac.signal, sources: [{ name: 'bad', url: `${base}/bad` }, { name: 'ok', url: `${base}/ok` }], onBytes: n => { got += n } })
+    assert.equal((await stat(out)).size, body.length)
+    assert.equal(got, body.length - 1024 * 1024, 'only the missing part is downloaded')
+    assert.ok(hits >= 2)
+    // Adopting a local copy with the right hash works; a wrong one is refused.
+    const local = join(dir, 'local.gguf')
+    await writeFile(local, body)
+    const blobs2 = join(dir, 'blobs2')
+    assert.equal(await adoptFile(local, { blobsDir: blobs2, sha256s: ['0'.repeat(64), sha], size: body.length, signal: ac.signal }), sha)
+    assert.deepEqual(await readFile(join(blobs2, sha)), body)
+    await writeFile(local, Buffer.alloc(body.length, 1))
+    assert.equal(await adoptFile(local, { blobsDir: join(dir, 'blobs3'), sha256s: [sha], size: body.length, signal: ac.signal }), null)
+    // A source that serves a different upload of the same size is tried once, not re-downloaded every round.
+    hits = 0
+    const wrong = createHash('sha256').update(Buffer.alloc(body.length, 9)).digest('hex')
+    await assert.rejects(
+      ensureBlob({ blobsDir: join(dir, 'blobs4'), sha256: wrong, size: body.length, signal: ac.signal, sources: [{ name: 'a', url: `${base}/a` }, { name: 'b', url: `${base}/b` }] }),
+      /上游被更新/,
+    )
+    assert.equal(hits, 2)
+  } finally {
+    srv.close()
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('user download sources: tried first for Hugging Face-only models, validated before saving', async () => {
+  const { parseSources } = await import('../src/desk.js')
+  assert.deepEqual(parseSources([' https://mirror.example.com/hf/ ', '', 'https://mirror.example.com/hf']), ['https://mirror.example.com/hf'])
+  assert.throws(() => parseSources(['ftp://x']), /https/)
+  assert.throws(() => parseSources(['https://u:p@x.com']), /账号密码/)
+  assert.throws(() => parseSources(['not a url']), /有效的网址/)
+  assert.throws(() => parseSources(['https://a.com', 'https://b.com', 'https://c.com', 'https://d.com']), /最多/)
+  const s = modelSources('huihui-ai/X', 'a.gguf', 'c4b902', 'hf', ['https://mirror.example.com/hf'])
+  assert.equal(s[0].url, 'https://mirror.example.com/hf/huihui-ai/X/resolve/c4b902/a.gguf')
+  assert.equal(s.length, 3)
+  assert.equal(modelSources('unsloth/X', 'a.gguf', 'r', 'modelscope', ['https://mirror.example.com']).length, 3, 'official ModelScope models keep their own sources')
+})
+
+test('review fixes: key on the server, plain network errors, no 16K, light pick when slow, VC++ check', async () => {
+  const { plainNetError } = await import('../src/download.js')
+  const { missingVcRuntime, serverArgs: args } = await import('../src/server.js')
+  const a = args({ modelPath: '/m', alias: 'x', port: 1, context: 32768, gpuLayers: 'all', thinking: false, apiKey: 'k1' })
+  assert.equal(a[a.indexOf('--api-key') + 1], 'k1')
+  assert.match(plainNetError(new Error('fetch failed')), /连不上/)
+  assert.match(plainNetError(Object.assign(new Error('x'), { cause: { code: 'ENOTFOUND' } })), /连不上/)
+  assert.match(plainNetError(new Error('HTTP 404')), /失效/)
+  const G = 1024 ** 3
+  for (const m of catalog) assert.ok(fitModel(m, mac(8)).context >= 32768)
+  const cpuRec = rankCatalog(catalog, { ramBytes: 32 * G, gpu: { kind: 'none' } }).recommended
+  assert.equal(cpuRec, 'qwen3.5-4b-q4', 'CPU-only machines get the lightest model, not the biggest that squeezes in')
+  const dir = await mkdtemp(join(tmpdir(), 'lm-vc-'))
+  try {
+    assert.equal(missingVcRuntime(dir, dir).length, 3)
+    await writeFile(join(dir, 'vcruntime140.dll'), 'x')
+    assert.deepEqual(missingVcRuntime(dir, dir), ['vcruntime140_1.dll', 'msvcp140.dll'])
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('a source that crawls is dropped for the next one, and the download resumes from the partial file', async () => {
+  const body = Buffer.alloc(200_000, 7)
+  const sha = createHash('sha256').update(body).digest('hex')
+  const ranges = []
+  const srv = createServer((req, res) => {
+    const start = Number(/bytes=(\d+)-/.exec(req.headers.range || '')?.[1] || 0)
+    ranges.push(`${req.url}@${start}`)
+    res.writeHead(start ? 206 : 200, { 'content-length': body.length - start })
+    if (req.url === '/fast') return res.end(body.subarray(start))
+    let at = start // the slow mirror drips 1 KB every 50 ms
+    const t = setInterval(() => { if (at >= body.length || res.destroyed) { clearInterval(t); return res.end() } res.write(body.subarray(at, at + 1024)); at += 1024 }, 50)
+    res.on('close', () => clearInterval(t))
+  })
+  await new Promise(r => srv.listen(0, '127.0.0.1', r))
+  const base = `http://127.0.0.1:${srv.address().port}`
+  const dir = await mkdtemp(join(tmpdir(), 'lm-slow-'))
+  try {
+    const out = await ensureBlob({ blobsDir: dir, sha256: sha, size: body.length, signal: new AbortController().signal, slow: { windowMs: 400, minBytes: 50_000 },
+      sources: [{ name: 'slow', url: `${base}/slow` }, { name: 'fast', url: `${base}/fast` }] })
+    assert.equal(createHash('sha256').update(await readFile(out)).digest('hex'), sha)
+    assert.equal(ranges[0], '/slow@0')
+    assert.match(ranges[1], /^\/fast@[1-9]\d*$/, 'the fast source continues where the slow one stopped')
+  } finally {
+    srv.close()
+    await rm(dir, { recursive: true, force: true })
+  }
+})

@@ -1,0 +1,71 @@
+// Small persisted state: chosen port, thinking mode, and which model should start with DSH.
+import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
+import { dirname } from 'node:path'
+
+export const DEFAULT_STATE = {
+  port: 18080,
+  thinking: false,
+  /** Make the local model DSH's default model when it starts. */
+  makeDefault: true,
+  /** List the community "uncensored" (abliterated) builds. Off by default. */
+  showUncensored: false,
+  /** Hugging Face-style mirrors the user added for models that only exist on Hugging Face. */
+  ownSources: [],
+  /** Random key llama-server requires, so web pages cannot use the local model. Created on first start. */
+  apiKey: null,
+  /** Model to bring back up when DSH starts; null when the user stopped it. */
+  active: null,
+  /** Downloads that have not finished, by model id ({ [id]: { autoStart } }): picked up again when DSH starts. */
+  pending: {},
+  /** Refresh the model list from the web (a signed file; nothing about this computer is sent). */
+  onlineCatalog: true,
+  /** Speed measured on this computer, by model id. */
+  bench: {},
+  /** The last start that failed, by model id ({ kind, at }). */
+  failures: {},
+  /** The latest check-up report of each model, by model id. */
+  reports: {},
+  /** Share speed results anonymously: null until the user has been asked, then true or false. */
+  shareBench: null,
+  /** Random number that keeps one computer from being counted twice. Made when sharing is switched on. */
+  installId: null,
+  /** DSH's default model before we replaced it ({} when none was set). */
+  previousDefault: null,
+}
+
+export class Store {
+  constructor(file) {
+    this.file = file
+    this.value = null
+    this.queue = Promise.resolve()
+  }
+
+  async read() {
+    if (this.value) return this.value
+    try {
+      this.value = { ...DEFAULT_STATE, ...JSON.parse(await readFile(this.file, 'utf8')) }
+    } catch {
+      this.value = { ...DEFAULT_STATE }
+    }
+    return this.value
+  }
+
+  /**
+   * Writes are queued so two quick saves (port, then thinking) never overwrite each other.
+   * `patch` may be a function of the current value, for changes that depend on it (adding one pending download).
+   */
+  update(patch) {
+    const run = this.queue.then(async () => {
+      const current = await this.read()
+      const next = { ...current, ...(typeof patch === 'function' ? patch(current) : patch) }
+      await mkdir(dirname(this.file), { recursive: true })
+      const tmp = `${this.file}.${process.pid}.tmp`
+      await writeFile(tmp, JSON.stringify(next, null, 2))
+      await rename(tmp, this.file)
+      this.value = next
+      return next
+    })
+    this.queue = run.catch(() => {})
+    return run
+  }
+}

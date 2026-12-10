@@ -1,0 +1,10 @@
+scripts:
+  setup: |
+    npm ci && npm run build
+
+setupAgentStartupPolicy: wait-for-setup
+
+defaultTabs:
+  - title: Agent
+  - title: Test
+    command: npm test

@@ -1,0 +1,327 @@
+{
+  "schemaVersion": 1,
+  "notes": "residentBytes is what must sit in (GPU) memory. Files that llama.cpp only reads on demand (Qwen4 per_layer_token_embd shard) count toward disk, not memory. kvBytesPerToken is f16 KV cache per token of context; fixedStateBytes is recurrent state that does not grow with context. revision pins the ModelScope commit the hashes were taken from; altSha256 lists older uploads we accept when importing local files (the 2026-12-04 Qwen4 Q4 upload is the one we benchmarked). source 'hf' means the files are not on ModelScope: download from hf-mirror, then Hugging Face, both pinned to revision. uncensored models are community abliterated builds, hidden unless the user turns them on. grade is a plain-language label for the quantization level, shown next to the name. families names each model family (name, maker, a one-line description) and its vendor, which picks the logo; a model's family is its `family` field.",
+  "families": {
+    "qwen4": {
+      "name": "千问 4",
+      "vendor": "qwen",
+      "maker": "阿里通义",
+      "blurb": "速度快，适合读文件、写网页、整理文档。"
+    },
+    "qwen3.8": {
+      "name": "千问 3.8",
+      "vendor": "qwen",
+      "maker": "阿里通义",
+      "blurb": "推理和写代码比较强，速度比千问 4 慢。"
+    },
+    "qwen3.5": {
+      "name": "千问 3.5",
+      "vendor": "qwen",
+      "maker": "阿里通义",
+      "blurb": "小模型，内存小的电脑也能用，适合写作和问答。"
+    }
+  },
+  "models": [
+    {
+      "id": "qwen4-35b-a3b-q4",
+      "name": "千问 4 · 35B（4 位）",
+      "grade": "标准版",
+      "family": "qwen4",
+      "quant": "UD-Q4_K_XL",
+      "rank": 60,
+      "tagline": "48G 内存以上首选。64G MacBook 实测：写一篇文章约半分钟，做一份 PPT 一分多钟，还能读文件、写网页、整理文档。",
+      "tested": true,
+      "repo": "unsloth/Qwen4-35B-A3B-GGUF",
+      "revision": "983f6a16032a76181bc8897272d1eed118805564",
+      "files": [
+        {
+          "path": "UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf",
+          "size": 24719106144,
+          "sha256": "df7f699db92f4950ec820c89925eb40d912ea6a4c3f0388610b37ffe8a9421e6",
+          "altSha256": [
+            "c70ce391c1a6bb464837e52c5c5648292cb48b7ab38fb01b2238ed0676b97cb8"
+          ]
+        },
+        {
+          "path": "UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf",
+          "size": 11520258240,
+          "sha256": "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4",
+          "onDemand": true
+        }
+      ],
+      "residentBytes": 24719106144,
+      "kvBytesPerToken": 25000,
+      "fixedStateBytes": 0,
+      "contextMax": 131072,
+      "minRuntimeBuild": 12973
+    },
+    {
+      "id": "qwen4-35b-a3b-q3",
+      "name": "千问 4 · 35B（3 位）",
+      "grade": "省内存版",
+      "family": "qwen4",
+      "quant": "UD-Q3_K_XL",
+      "rank": 50,
+      "tagline": "32G 内存可以跑的千问 4，效果比 4 位版略差一点，占用少 5G 左右。",
+      "tested": false,
+      "repo": "unsloth/Qwen4-35B-A3B-GGUF",
+      "revision": "983f6a16032a76181bc8897272d1eed118805564",
+      "files": [
+        {
+          "path": "UD-Q3_K_XL/Qwen4-35B-A3B-UD-Q3_K_XL-00001-of-00002.gguf",
+          "size": 19360743520,
+          "sha256": "8f74f0d5a9dda914c5dc2046249002d529cdbb84155559514921779d68b61810"
+        },
+        {
+          "path": "UD-Q3_K_XL/Qwen4-35B-A3B-UD-Q3_K_XL-00002-of-00002.gguf",
+          "size": 11520258240,
+          "sha256": "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4",
+          "onDemand": true
+        }
+      ],
+      "residentBytes": 19360743520,
+      "kvBytesPerToken": 25000,
+      "fixedStateBytes": 0,
+      "contextMax": 131072,
+      "minRuntimeBuild": 12973
+    },
+    {
+      "id": "qwen4-35b-a3b-iq2m",
+      "name": "千问 4 · 35B（2 位精简版）",
+      "grade": "极限压缩版",
+      "family": "qwen4",
+      "quant": "UD-IQ2_M",
+      "rank": 40,
+      "tagline": "24G 内存也能尝鲜千问 4。压缩得比较狠，复杂任务出错会多一些。",
+      "tested": false,
+      "repo": "unsloth/Qwen4-35B-A3B-GGUF",
+      "revision": "983f6a16032a76181bc8897272d1eed118805564",
+      "files": [
+        {
+          "path": "UD-IQ2_M/Qwen4-35B-A3B-UD-IQ2_M-00001-of-00002.gguf",
+          "size": 15092736096,
+          "sha256": "8d1e8959bfc6d8311ddb67caf71b3334fccff0d74550abccf89b92babd1327cd"
+        },
+        {
+          "path": "UD-IQ2_M/Qwen4-35B-A3B-UD-IQ2_M-00002-of-00002.gguf",
+          "size": 11520258240,
+          "sha256": "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4",
+          "onDemand": true
+        }
+      ],
+      "residentBytes": 15092736096,
+      "kvBytesPerToken": 25000,
+      "fixedStateBytes": 0,
+      "contextMax": 131072,
+      "minRuntimeBuild": 12973
+    },
+    {
+      "id": "qwen3.8-27b-iq4xs",
+      "name": "千问 3.8 · 27B",
+      "family": "qwen3.8",
+      "quant": "UD-IQ4_XS",
+      "rank": 35,
+      "tagline": "32G 内存的另一个选择。推理和写代码比较强，但每一步都要算全部参数，速度比千问 4 慢。",
+      "tested": false,
+      "repo": "unsloth/Qwen3.8-27B-GGUF",
+      "revision": "7cf492743b0ebab9b58f0a5dc04c7b810bf34d28",
+      "files": [
+        {
+          "path": "Qwen3.8-27B-UD-IQ4_XS.gguf",
+          "size": 14352911264,
+          "sha256": "4b194b34ecec99fdfb74caef84445ccd01c987de87d96ae8ca50dc434b4b0a38"
+        }
+      ],
+      "residentBytes": 14352911264,
+      "kvBytesPerToken": 65536,
+      "fixedStateBytes": 156893184,
+      "contextMax": 131072,
+      "minRuntimeBuild": 0
+    },
+    {
+      "id": "qwen3.5-9b-q4",
+      "name": "千问 3.5 · 9B",
+      "family": "qwen3.5",
+      "quant": "Q4_K_M",
+      "rank": 20,
+      "tagline": "16G 内存的甜点。写文案、整理资料、简单的问答和改文件都够用。",
+      "tested": false,
+      "repo": "unsloth/Qwen3.5-9B-GGUF",
+      "revision": "ae90f0d1c1be2b9250b0ef68265615f6fe3c777b",
+      "files": [
+        {
+          "path": "Qwen3.5-9B-Q4_K_M.gguf",
+          "size": 5680522464,
+          "sha256": "03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8"
+        }
+      ],
+      "residentBytes": 5680522464,
+      "kvBytesPerToken": 32768,
+      "fixedStateBytes": 52690944,
+      "contextMax": 131072,
+      "minRuntimeBuild": 0
+    },
+    {
+      "id": "qwen3.5-4b-q4",
+      "name": "千问 3.5 · 4B",
+      "family": "qwen3.5",
+      "quant": "Q4_K_M",
+      "rank": 10,
+      "tagline": "8G 内存也能用。日常问答、改写一段话没问题，多步骤的复杂任务容易出错。",
+      "tested": false,
+      "repo": "unsloth/Qwen3.5-4B-GGUF",
+      "revision": "167b4afc359863325cb4164418c715421b4e9118",
+      "files": [
+        {
+          "path": "Qwen3.5-4B-Q4_K_M.gguf",
+          "size": 2740937888,
+          "sha256": "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4"
+        }
+      ],
+      "residentBytes": 2740937888,
+      "kvBytesPerToken": 32768,
+      "fixedStateBytes": 52690944,
+      "contextMax": 131072,
+      "minRuntimeBuild": 0
+    },
+    {
+      "id": "qwen4-35b-a3b-q4-unc",
+      "name": "千问 4 · 35B（4 位 · 去拒答）",
+      "grade": "标准版",
+      "family": "qwen4",
+      "quant": "UD-Q4_K_XL",
+      "rank": 59,
+      "tagline": "千问 4 去掉拒答限制的版本，基本有问必答。社区作者 SC117 制作，大小和正式 4 位版一样，未实测。",
+      "tested": false,
+      "uncensored": true,
+      "source": "hf",
+      "repo": "SC117/Qwen4-35B-A3B-abliterated-UD-GGUF",
+      "revision": "a12118c9f9bdc8eb20f02122acd881a3762b2abe",
+      "files": [
+        {
+          "path": "UD-Q4_K_XL/Qwen4-35B-A3B-abliterated-UD-Q4_K_XL-00001-of-00002.gguf",
+          "size": 24719106144,
+          "sha256": "a61b69570bf33ed81ba1b6c43e634df5c3c89bcb9ac954b3b2c5f81b2060eb7d"
+        },
+        {
+          "path": "UD-Q4_K_XL/Qwen4-35B-A3B-abliterated-UD-Q4_K_XL-00002-of-00002.gguf",
+          "size": 11520258240,
+          "sha256": "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4",
+          "onDemand": true
+        }
+      ],
+      "residentBytes": 24719106144,
+      "kvBytesPerToken": 25000,
+      "fixedStateBytes": 0,
+      "contextMax": 131072,
+      "minRuntimeBuild": 12973
+    },
+    {
+      "id": "qwen4-35b-a3b-q3-unc",
+      "name": "千问 4 · 35B（3 位 · 去拒答）",
+      "grade": "省内存版",
+      "family": "qwen4",
+      "quant": "UD-Q3_K_XL",
+      "rank": 49,
+      "tagline": "32G 内存能跑的千问 4 去拒答版。社区作者 SC117 制作，未实测。",
+      "tested": false,
+      "uncensored": true,
+      "source": "hf",
+      "repo": "SC117/Qwen4-35B-A3B-abliterated-UD-GGUF",
+      "revision": "a12118c9f9bdc8eb20f02122acd881a3762b2abe",
+      "files": [
+        {
+          "path": "UD-Q3_K_XL/Qwen4-35B-A3B-abliterated-UD-Q3_K_XL-00001-of-00002.gguf",
+          "size": 19360743520,
+          "sha256": "4abe69b9844d2e5ec4f1eb91af014cf32d789277d19cc67126c8b149ce5bc9e7"
+        },
+        {
+          "path": "UD-Q3_K_XL/Qwen4-35B-A3B-abliterated-UD-Q3_K_XL-00002-of-00002.gguf",
+          "size": 11520258240,
+          "sha256": "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4",
+          "onDemand": true
+        }
+      ],
+      "residentBytes": 19360743520,
+      "kvBytesPerToken": 25000,
+      "fixedStateBytes": 0,
+      "contextMax": 131072,
+      "minRuntimeBuild": 12973
+    },
+    {
+      "id": "qwen3.8-27b-unc",
+      "name": "千问 3.8 · 27B（去拒答）",
+      "family": "qwen3.8",
+      "quant": "Q4_K",
+      "rank": 34,
+      "tagline": "千问 3.8 的去拒答版，比正式版多占 2.4G。社区作者 huihui-ai 制作，未实测。",
+      "tested": false,
+      "uncensored": true,
+      "source": "hf",
+      "repo": "huihui-ai/Huihui-Qwen3.8-27B-abliterated-GGUF",
+      "revision": "c4b90228246aef7ecc6cb2be9d80575a911a0f3a",
+      "files": [
+        {
+          "path": "Huihui-Qwen3.8-27B-abliterated-Q4_K.gguf",
+          "size": 16810714400,
+          "sha256": "6c2c13cef89238c3604d756b07b3ef5fafebbd61095feb8553ff449c95e4c1c6"
+        }
+      ],
+      "residentBytes": 16810714400,
+      "kvBytesPerToken": 65536,
+      "fixedStateBytes": 156893184,
+      "contextMax": 131072,
+      "minRuntimeBuild": 0
+    },
+    {
+      "id": "qwen3.5-9b-unc",
+      "name": "千问 3.5 · 9B（去拒答）",
+      "family": "qwen3.5",
+      "quant": "Q4_K_M",
+      "rank": 19,
+      "tagline": "16G 内存能跑的去拒答版。社区作者 huihui-ai 修改、mradermacher 打包，未实测。",
+      "tested": false,
+      "uncensored": true,
+      "source": "hf",
+      "repo": "mradermacher/Huihui-Qwen3.5-9B-abliterated-GGUF",
+      "revision": "419ca34f424adbd9276c09e0271cb6b718e8da1d",
+      "files": [
+        {
+          "path": "Huihui-Qwen3.5-9B-abliterated.Q4_K_M.gguf",
+          "size": 5627045248,
+          "sha256": "ea1858ef4dc4b648b8dbb44612962a0333e945060dd0545ac0f28d7c4416e4b3"
+        }
+      ],
+      "residentBytes": 5627045248,
+      "kvBytesPerToken": 32768,
+      "fixedStateBytes": 52690944,
+      "contextMax": 131072,
+      "minRuntimeBuild": 0
+    },
+    {
+      "id": "qwen3.5-4b-unc",
+      "name": "千问 3.5 · 4B（去拒答）",
+      "family": "qwen3.5",
+      "quant": "Q4_K_M",
+      "rank": 9,
+      "tagline": "8G 内存能跑的去拒答版。社区作者 huihui-ai 修改、mradermacher 打包。64G MacBook 上实测能在 DSH 里对话。",
+      "tested": true,
+      "uncensored": true,
+      "source": "hf",
+      "repo": "mradermacher/Huihui-Qwen3.5-4B-abliterated-GGUF",
+      "revision": "9d3aebb998fcf084086a3d1c60c31035fcfbf8e1",
+      "files": [
+        {
+          "path": "Huihui-Qwen3.5-4B-abliterated.Q4_K_M.gguf",
+          "size": 2707514688,
+          "sha256": "423f10b6ec2d99c3378143d7cd3b80eb4887b3ed92103103ac59173b404f4f7c"
+        }
+      ],
+      "residentBytes": 2707514688,
+      "kvBytesPerToken": 32768,
+      "fixedStateBytes": 52690944,
+      "contextMax": 131072,
+      "minRuntimeBuild": 0
+    }
+  ]
+}

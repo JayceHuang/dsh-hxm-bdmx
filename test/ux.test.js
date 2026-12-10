@@ -1,0 +1,185 @@
+// Beginner-facing behaviour: checks that happen before a big download, and things the plugin now sorts out by itself.
+import assert from 'node:assert/strict'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { createServer } from 'node:net'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { test } from 'node:test'
+import { rankCatalog } from '../src/fit.js'
+import { loadCatalog } from '../src/library.js'
+import { systemSupport } from '../src/runtime.js'
+import { freePort, ModelServer } from '../src/server.js'
+
+const G = 1024 ** 3
+const mac = ram => ({ ramBytes: ram * G, gpu: { kind: 'apple', vramBytes: 0 } })
+const catalog = loadCatalog()
+const sleep = ms => new Promise(r => setTimeout(r, ms))
+
+function listen(port) {
+  return new Promise((resolve, reject) => {
+    const s = createServer()
+    s.once('error', reject)
+    s.listen(port, '127.0.0.1', () => resolve(s))
+  })
+}
+
+test('the recommendation only picks models the disk can take, and says what it had to skip', () => {
+  const all = rankCatalog(catalog, mac(64))
+  assert.equal(all.recommended, 'qwen4-35b-a3b-q4')
+  assert.equal(all.ideal, 'qwen4-35b-a3b-q4')
+  const tight = rankCatalog(catalog, mac(64), m => m.id !== 'qwen4-35b-a3b-q4')
+  assert.equal(tight.recommended, 'qwen4-35b-a3b-q3')
+  assert.equal(tight.ideal, 'qwen4-35b-a3b-q4')
+  const full = rankCatalog(catalog, mac(64), () => false)
+  assert.equal(full.recommended, null)
+  assert.equal(full.ideal, 'qwen4-35b-a3b-q4')
+})
+
+test('an unsupported computer is told so in plain words', () => {
+  assert.equal(systemSupport('darwin', 'arm64').ok, true)
+  assert.equal(systemSupport('win32', 'x64').ok, true)
+  const intel = systemSupport('darwin', 'x64')
+  assert.equal(intel.ok, false)
+  assert.match(intel.reason, /Intel/)
+  assert.match(systemSupport('win32', 'ia32').reason, /win32-ia32/)
+})
+
+test('a taken port is skipped for the next free one', async () => {
+  const blocker = await listen(0)
+  const taken = blocker.address().port
+  try {
+    const got = await freePort(taken)
+    assert.ok(got > taken && got < taken + 20, `expected a port after ${taken}, got ${got}`)
+    assert.equal(await freePort(taken, 1), 0, 'nothing free in the range')
+  } finally {
+    blocker.close()
+  }
+})
+
+test('the server starts on the next port when the preferred one is taken', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'lm-port-'))
+  const fake = join(dir, 'fake-server.mjs')
+  await writeFile(fake, `import { createServer } from 'node:http'
+createServer((req, res) => { res.statusCode = 200; res.end('{}') }).listen(Number(process.argv[2]), '127.0.0.1')
+`)
+  const blocker = await listen(0)
+  const taken = blocker.address().port
+  const server = new ModelServer(join(dir, 'logs'))
+  try {
+    const info = await server.start({ exe: process.execPath, args: port => [fake, String(port)], port: taken, modelId: 'x', context: 4096 })
+    assert.ok(info.port > taken, 'moved off the taken port')
+    assert.equal(server.status().port, info.port)
+    assert.equal(server.status().ready, true)
+  } finally {
+    await server.stop()
+    blocker.close()
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+async function withDesk(run) {
+  const dir = await mkdtemp(join(tmpdir(), 'lm-pending-'))
+  process.env.LOCAL_MODEL_HOME = dir
+  const { Desk } = await import('../src/desk.js')
+  const make = () => {
+    const desk = new Desk({ get: () => null })
+    desk.freeBytes = async () => null
+    desk.prepareEngine = async () => 'engine'
+    return desk
+  }
+  try {
+    await run(make)
+  } finally {
+    delete process.env.LOCAL_MODEL_HOME
+    await rm(dir, { recursive: true, force: true })
+  }
+}
+const hang = (m, job, signal) => new Promise((_, reject) => signal.addEventListener('abort', () => reject(new Error('aborted'))))
+const A = 'qwen3.5-4b-q4'
+const B = 'qwen3.5-9b-q4'
+
+test('an unfinished download is remembered across a restart, and forgotten when the user cancels it', async () => {
+  await withDesk(async (make) => {
+    // DSH closes half way: the download is kept.
+    const first = make()
+    first.lib.download = hang
+    await first.downloadModel(A, { autoStart: true })
+    await sleep(50)
+    assert.deepEqual((await first.store.read()).pending, { [A]: { autoStart: true } })
+    first.closing = true
+    first.jobs.stopAll()
+    await sleep(50)
+
+    // Next start: it is picked up again and, once finished and started, forgotten.
+    const second = make()
+    let resumed = null
+    let started = null
+    second.lib.download = async (m) => { resumed = m.id }
+    second.startModel = (id) => { started = id }
+    await second.resumeDownload((await second.store.read()).pending)
+    await sleep(50)
+    assert.equal(resumed, A)
+    assert.equal(started, A)
+    assert.deepEqual((await second.store.read()).pending, {})
+
+    // Cancelled by the user, who then quits at once: still not brought back.
+    const third = make()
+    third.lib.download = hang
+    const job = await third.downloadModel(A)
+    await sleep(50)
+    third.jobs.cancel(job.id, { byUser: true })
+    third.closing = true
+    await sleep(50)
+    assert.deepEqual((await third.store.read()).pending, {})
+  })
+})
+
+test('two downloads at once keep separate records', async () => {
+  await withDesk(async (make) => {
+    const desk = make()
+    const release = {}
+    desk.lib.download = (m) => new Promise((resolve) => { release[m.id] = resolve })
+    await desk.downloadModel(A)
+    await desk.downloadModel(B, { autoStart: true })
+    await sleep(50)
+    assert.deepEqual((await desk.store.read()).pending, { [A]: { autoStart: false }, [B]: { autoStart: true } })
+    release[A]()
+    await sleep(50)
+    assert.deepEqual((await desk.store.read()).pending, { [B]: { autoStart: true } }, 'finishing one leaves the other')
+    desk.closing = true
+  })
+})
+
+test('a download that finishes while another model is loading still starts afterwards', async () => {
+  await withDesk(async (make) => {
+    const desk = make()
+    let loaded
+    desk.jobs.start({ key: 'server', kind: 'start', label: 'loading the other model', target: A }, () => new Promise((resolve) => { loaded = resolve }))
+    const started = []
+    desk.startModel = (id) => { started.push(id) }
+    desk.lib.download = async () => {}
+    await desk.downloadModel(B, { autoStart: true })
+    await sleep(100)
+    assert.deepEqual(started, [], 'waits for the running start')
+    assert.deepEqual((await desk.store.read()).pending, { [B]: { autoStart: true } }, 'the promise to start survives a restart')
+    loaded()
+    await sleep(700)
+    assert.deepEqual(started, [B])
+    assert.deepEqual((await desk.store.read()).pending, {})
+
+    // Downloaded, then DSH closed before the start: the next launch starts it.
+    await desk.store.update({ pending: { [B]: { autoStart: true } } })
+    desk.lib.installed = async () => true
+    await desk.resumeDownload((await desk.store.read()).pending)
+    assert.deepEqual(started, [B, B])
+  })
+})
+
+test('nothing new starts while DSH is closing', async () => {
+  await withDesk(async (make) => {
+    const desk = make()
+    desk.closing = true
+    await assert.rejects(desk.downloadModel(A), /正在关闭/)
+    assert.throws(() => desk.startModel(A), /正在关闭/)
+  })
+})

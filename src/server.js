@@ -1,0 +1,231 @@
+// Run one llama-server at a time on 127.0.0.1. It belongs to the DSH process: closing DSH frees the memory.
+import { spawn } from 'node:child_process'
+import { createWriteStream, existsSync } from 'node:fs'
+import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { createServer } from 'node:net'
+import { setPriority } from 'node:os'
+import { dirname, join } from 'node:path'
+import { runCapture } from './paths.js'
+
+const LOAD_TIMEOUT_MS = 10 * 60_000
+const sleep = ms => new Promise(r => setTimeout(r, ms))
+
+// Servers still running when the DSH process exits (Ctrl+C, SIGTERM) are killed here even if the plugin never got to
+// dispose. A closed terminal window or a force-killed DSH skips this; reapOrphan() cleans that up on the next start.
+const live = new Set()
+process.once('exit', () => { for (const c of live) { try { c.kill() } catch {} } })
+
+function alive(pid) {
+  try { process.kill(pid, 0); return true } catch (err) { return err.code === 'EPERM' }
+}
+
+async function isLlamaServer(pid) {
+  const r = process.platform === 'win32'
+    ? await runCapture('tasklist', ['/fi', `PID eq ${pid}`, '/fo', 'csv', '/nh'])
+    : await runCapture('ps', ['-p', String(pid), '-o', 'comm='])
+  return r.code === 0 && /llama-server/i.test(r.stdout)
+}
+
+/** Windows builds of llama.cpp need the Microsoft Visual C++ runtime, which a fresh Windows may not have. */
+export function missingVcRuntime(exeDir, sysRoot = process.env.SystemRoot || 'C:\\Windows') {
+  const dlls = ['vcruntime140.dll', 'vcruntime140_1.dll', 'msvcp140.dll']
+  return dlls.filter(d => !existsSync(join(sysRoot, 'System32', d)) && !existsSync(join(exeDir, d)))
+}
+
+/** Whether something already listens on 127.0.0.1:port. */
+export function portBusy(port) {
+  return new Promise((resolve) => {
+    const s = createServer()
+    s.once('error', () => resolve(true))
+    s.once('listening', () => s.close(() => resolve(false)))
+    s.listen(port, '127.0.0.1')
+  })
+}
+
+/** The preferred port, or the next free one after it (another app, or a second DSH, may already use it). 0 when none. */
+export async function freePort(preferred, tries = 100) {
+  for (let p = preferred; p < preferred + tries && p <= 65535; p++) if (!(await portBusy(p))) return p
+  return 0
+}
+
+/** Windows only: an error a beginner can act on when the VC++ runtime is missing, else null. */
+export function vcRuntimeError(exeDir) {
+  if (process.platform !== 'win32') return null
+  const missing = missingVcRuntime(exeDir)
+  if (!missing.length) return null
+  return new Error(`这台电脑缺少微软 VC++ 运行库（${missing.join('、')}），推理引擎启动不了。请下载安装 https://aka.ms/vs/17/release/vc_redist.x64.exe ，装完再点一次。`)
+}
+
+/** Health of a llama-server: 'ok', 'loading' (503 while the model loads) or 'down'. */
+export async function health(port) {
+  try {
+    const res = await fetch(`http://127.0.0.1:${port}/health`, { signal: AbortSignal.timeout(3000) })
+    if (res.ok) return 'ok'
+    return res.status === 503 ? 'loading' : 'down'
+  } catch {
+    return 'down'
+  }
+}
+
+/**
+ * Command-line arguments for llama-server.
+ * gpuLayers: 'all' offloads every layer (model fits in GPU memory), 'auto' lets llama.cpp split between GPU and RAM,
+ * 'none' runs on the CPU.
+ */
+export function serverArgs({ modelPath, alias, port, context, gpuLayers, thinking, apiKey }) {
+  const args = [
+    '--host', '127.0.0.1', '--port', String(port),
+    // llama-server answers any web page (CORS *): a key keeps pages in the browser from using the model.
+    ...(apiKey ? ['--api-key', apiKey] : []),
+    '-m', modelPath, '--alias', alias,
+    '-c', String(context), '--parallel', '1', '--jinja', '--flash-attn', 'on', '--metrics',
+  ]
+  if (gpuLayers === 'all') args.push('-ngl', '999')
+  // Split between GPU and RAM: read the weights into memory instead of mapping the file. On a 5070 Ti with Qwen4 Q3
+  // this doubled prompt speed (680 -> 1520 tok/s) and left 11 GB more RAM free; generation speed did not change.
+  if (gpuLayers === 'auto') args.push('--load-mode', 'none')
+  if (gpuLayers === 'none') args.push('-ngl', '0')
+  if (!thinking) args.push('--chat-template-kwargs', '{"enable_thinking":false}')
+  return args
+}
+
+export class ModelServer {
+  /**
+   * @param {string} logDir
+   * @param {() => void} [onCrash] called when a ready server exits on its own (crash, killed from outside)
+   */
+  constructor(logDir, onCrash) {
+    this.logDir = logDir
+    this.onCrash = onCrash
+    this.child = null
+    this.info = null
+    this.lastError = ''
+    this.pidFile = join(logDir, 'server.json')
+  }
+
+  /** A llama-server we started before DSH died without stopping it (closed terminal, force quit): stop it now. */
+  async reapOrphan() {
+    let rec
+    try { rec = JSON.parse(await readFile(this.pidFile, 'utf8')) } catch { return }
+    const pid = Number(rec?.pid)
+    // Two DSH windows can share one data folder (desktop app and `dsh web`): the other one's server is not an orphan.
+    const host = Number(rec?.host)
+    if (host > 0 && host !== process.pid && alive(host)) return
+    if (pid > 0 && pid !== this.child?.pid && alive(pid) && (await isLlamaServer(pid))) {
+      try { process.kill(pid) } catch {}
+      for (let i = 0; i < 16 && alive(pid); i++) await sleep(500)
+      if (alive(pid)) { try { process.kill(pid, 'SIGKILL') } catch {} }
+    }
+    await rm(this.pidFile, { force: true })
+  }
+
+  async recordPid(pid) {
+    const tmp = `${this.pidFile}.${process.pid}.tmp`
+    await writeFile(tmp, JSON.stringify({ pid, host: process.pid }))
+    await rename(tmp, this.pidFile)
+  }
+
+  /** Remove the record of our own server only: another DSH sharing the folder may have written its own since. */
+  async forgetPid(pid) {
+    try { if (Number(JSON.parse(await readFile(this.pidFile, 'utf8'))?.pid) !== pid) return } catch { return }
+    await rm(this.pidFile, { force: true })
+  }
+
+  get running() {
+    return Boolean(this.child && this.child.exitCode === null)
+  }
+
+  /**
+   * Start llama-server and wait until it answers /health.
+   * `port` is the preferred port: when it is taken, the next free one is used and reported in the returned info.
+   * `args` may be a function of the port actually used.
+   * @param {{exe:string, args:string[]|((port:number)=>string[]), port:number, modelId:string, context:number, signal?:AbortSignal, onStatus?:(s:string)=>void}} o
+   */
+  async start(o) {
+    await this.stop()
+    await this.reapOrphan()
+    const vc = vcRuntimeError(dirname(o.exe))
+    if (vc) throw vc
+    const port = await freePort(o.port)
+    if (!port) throw new Error(`端口 ${o.port} 和它后面的 100 个端口都被占用了，请在高级设置里换一个端口`)
+    const args = typeof o.args === 'function' ? o.args(port) : o.args
+    const logFile = join(this.logDir, 'server.log')
+    await mkdir(dirname(logFile), { recursive: true })
+    const log = createWriteStream(logFile, { flags: 'w' })
+    log.on('error', () => {}) // a full disk or read-only log folder must not take DSH down
+    const child = spawn(o.exe, args, { cwd: dirname(o.exe), windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] })
+    // Windows hands a child its parent's priority. DSH started from Task Scheduler runs "below normal", and llama-server
+    // at that priority read prompts 3.4x slower on a 5070 Ti (291 vs 986 tok/s), so ask for normal priority.
+    if (process.platform === 'win32' && child.pid) { try { setPriority(child.pid, 0) } catch {} }
+    if (child.pid) { live.add(child); this.recordPid(child.pid).catch(() => {}) }
+    let tail = ''
+    let spawnError = null
+    const keep = (d) => { log.write(d); tail = (tail + d).slice(-4000) }
+    child.stdout?.on('data', keep)
+    child.stderr?.on('data', keep)
+    // Without this listener a missing or blocked executable raises an uncaught error in the DSH process.
+    child.on('error', (err) => { spawnError = err; log.end() })
+    child.on('exit', (code, signal) => {
+      live.delete(child)
+      this.forgetPid(child.pid).catch(() => {})
+      log.end()
+      if (this.child !== child) return
+      this.lastError = explain(tail, signal)
+      const wasReady = this.info?.ready
+      this.child = null
+      this.info = null
+      if (wasReady) this.onCrash?.()
+    })
+    this.child = child
+    this.info = { modelId: o.modelId, port, context: o.context, pid: child.pid, startedAt: Date.now(), ready: false }
+    this.lastError = ''
+    const deadline = Date.now() + LOAD_TIMEOUT_MS
+    while (Date.now() < deadline) {
+      if (o.signal?.aborted) { await this.stop(); throw new Error('已取消') }
+      if (spawnError) {
+        this.child = null
+        this.info = null
+        throw new Error(`推理引擎没能启动（${spawnError.code || spawnError.message}），可以在高级设置里查看日志，或删除后重新安装`)
+      }
+      if (child.exitCode !== null || child.signalCode) {
+        this.lastError = explain(tail)
+        this.child = null
+        throw new Error(this.lastError)
+      }
+      const h = await health(port)
+      if (h === 'ok') { this.info.ready = true; this.info.loadMs = Date.now() - this.info.startedAt; return this.info }
+      o.onStatus?.(h === 'loading' ? '正在把模型读进内存' : '正在启动推理引擎')
+      await new Promise(r => setTimeout(r, 1500))
+    }
+    await this.stop()
+    throw new Error('模型加载超过 10 分钟，已停止。可以换一个小一点的模型再试。')
+  }
+
+  async stop() {
+    const child = this.child
+    this.child = null
+    this.info = null
+    if (!child || child.exitCode !== null || child.pid === undefined) return
+    child.kill()
+    const exited = new Promise(r => child.once('exit', r))
+    const timeout = new Promise(r => setTimeout(r, 8000, 'timeout'))
+    if ((await Promise.race([exited, timeout])) === 'timeout') child.kill('SIGKILL')
+  }
+
+  status() {
+    return this.running ? { ...this.info, running: true } : { running: false, error: this.lastError }
+  }
+}
+
+/** Turn the end of a crashed server's log into a sentence a beginner can act on. */
+export function explain(tail, signal) {
+  const t = tail.toLowerCase()
+  if (t.includes('out of memory') || t.includes('insufficient memory') || t.includes('failed to allocate')) {
+    return '内存不够，模型没能加载。请关掉一些程序，或者换一个小一点的模型。'
+  }
+  if (t.includes('unknown model architecture')) return '推理引擎版本太旧，认不出这个模型。'
+  if (t.includes('address already in use')) return '端口被占用了，请在设置里换一个端口。'
+  if (signal) return '模型被意外关掉了（可能是内存不够被系统结束，也可能是被别的程序关掉）。可以重新启动，反复出现就换一个小一点的模型。'
+  if (!tail.trim()) return '推理引擎一启动就退出了，没有留下任何信息。Windows 上多半是缺少微软 VC++ 运行库，也可能被杀毒软件拦了。'
+  return '推理引擎退出了。可以重新启动；反复出现的话，在「高级设置 → 查看运行日志」里看看最后几行，或者换一个小一点的模型。'
+}
