@@ -6,7 +6,7 @@ import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { BENCH_PROMPT, failureKind, runBench, sharePayload } from '../src/bench.js'
+import { BENCH_PROMPT, LONG_PROMPT, failureKind, runBench, sharePayload } from '../src/bench.js'
 import { fitModel, rankCatalog } from '../src/fit.js'
 import { loadCatalog } from '../src/library.js'
 import { mergeCatalog, openEnvelope, readPayload, RemoteCatalog, validModel } from '../src/remote.js'
@@ -152,12 +152,12 @@ test('a model that needs a newer engine is listed but not offered; a withdrawn o
 })
 
 test('speed is measured with the fixed task, and what would be shared holds nothing personal', async () => {
-  let seen = null
+  const seen = []
   const srv = createServer((req, res) => {
     let raw = ''
     req.on('data', d => { raw += d })
     req.on('end', () => {
-      seen = { auth: req.headers.authorization, body: JSON.parse(raw) }
+      seen.push({ auth: req.headers.authorization, body: JSON.parse(raw) })
       res.setHeader('content-type', 'application/json')
       res.end(JSON.stringify({ choices: [{ message: { content: '字'.repeat(300) } }], timings: { prompt_n: 1500, prompt_ms: 2000, predicted_n: 200, predicted_ms: 5000 } }))
     })
@@ -165,17 +165,23 @@ test('speed is measured with the fixed task, and what would be shared holds noth
   await new Promise(r => srv.listen(0, '127.0.0.1', r))
   try {
     const r = await runBench({ port: srv.address().port, apiKey: 'k', modelId: 'm' })
-    assert.equal(seen.auth, 'Bearer k')
-    assert.equal(seen.body.messages[0].content, BENCH_PROMPT)
-    assert.deepEqual(r, { promptTokens: 1500, promptPerSec: 750, genTokens: 200, genPerSec: 40, charsPerSec: 60 })
+    assert.equal(seen[0].auth, 'Bearer k')
+    assert.equal(seen[0].body.messages[0].content, BENCH_PROMPT)
+    assert.equal(seen[1].body.messages[0].content, LONG_PROMPT, 'a fast reader also gets the long text')
+    assert.ok(seen.every(x => x.body.chat_template_kwargs.enable_thinking === false), 'thinking is off for the test')
+    assert.ok(!/(.{40,})[\s\S]*\1/.test(BENCH_PROMPT.slice(0, 1200)), 'the test text is real prose, not one paragraph repeated')
+    assert.deepEqual(r, { promptTokens: 1500, promptPerSec: 750, genTokens: 200, genPerSec: 40, charsPerSec: 60, longPromptTokens: 1500, longPromptPerSec: 750, longFirstTokenMs: 2000 })
     const model = bundled.find(m => m.id === 'qwen3.5-4b-q4')
     const hw = mac(64)
     const odd = { ...hw, cpu: `Apple M5 Pro\u0000\n${'x'.repeat(300)}` }
     assert.equal(sharePayload({ installId: 'id-1', pluginVersion: '0.1.0', hw: odd, model, fit: fitModel(model, hw), build: RUNTIME_BUILD, bench: null, failure: { kind: '/Users/me/whatever' } }).result.failure, 'other', 'only the known kinds travel')
     assert.ok(sharePayload({ installId: 'id-1', pluginVersion: '0.1.0', hw: odd, model, fit: fitModel(model, hw), build: RUNTIME_BUILD, bench: null, failure: { kind: 'port' } }).computer.cpu.length <= 80)
     const p = sharePayload({ installId: 'id-1', pluginVersion: '0.1.0', hw, model, fit: fitModel(model, hw), build: RUNTIME_BUILD, bench: { ...r, loadMs: 9000 }, failure: null })
-    assert.deepEqual(Object.keys(p).sort(), ['computer', 'engineBuild', 'installId', 'model', 'plugin', 'result', 'v'])
-    assert.deepEqual(Object.keys(p.computer).sort(), ['arch', 'cpu', 'gpu', 'gpuKind', 'os', 'ramGB', 'vramGB'])
+    assert.deepEqual(Object.keys(p).sort(), ['backend', 'computer', 'engineBuild', 'installId', 'model', 'plugin', 'result', 'v'])
+    assert.deepEqual(Object.keys(p.computer).sort(), ['arch', 'cpu', 'gpu', 'gpuCores', 'gpuKind', 'onBattery', 'os', 'ramGB', 'vramGB'])
+    assert.deepEqual(Object.keys(p.model).sort(), ['context', 'file', 'fit', 'id', 'offload', 'quant', 'repo', 'sha256'])
+    assert.equal(p.model.offload, 'full')
+    assert.equal(p.model.file.includes('/'), false)
     assert.equal(p.computer.ramGB, 64)
     assert.equal(p.result.genPerSec, 40)
     const text = JSON.stringify(p)
@@ -251,6 +257,59 @@ test('results are sent only after the user switches sharing on', async () => {
   }
 })
 
+test('after a speed test the pop-up uploads that one result, or never sends it', async () => {
+  const got = []
+  const srv = createServer((req, res) => {
+    let raw = ''
+    req.on('data', d => { raw += d })
+    req.on('end', () => { got.push(JSON.parse(raw)); res.setHeader('content-type', 'application/json'); res.end(page ? '<!DOCTYPE html>' : '{"ok":true}') })
+  })
+  await new Promise(r => srv.listen(0, '127.0.0.1', r))
+  const dir = await mkdtemp(join(tmpdir(), 'lm-decide-'))
+  process.env.LOCAL_MODEL_HOME = dir
+  const { Desk } = await import('../src/desk.js')
+  const { decideShare, sharePreview, shareResults } = await import('../src/measure.js')
+  try {
+    const desk = new Desk({ get: () => null })
+    desk.shareUrl = `http://127.0.0.1:${srv.address().port}/bench`
+    const result = at => ({ promptTokens: 900, promptPerSec: 750, genTokens: 200, genPerSec: 40, charsPerSec: 60, loadMs: 9000, context: 65536, sha: 'd'.repeat(64), build: 12973, at, shared: false })
+    await desk.store.update({ onlineCatalog: false, bench: { 'qwen3.5-4b-q4': result(1), 'qwen3.5-9b-q4': result(2) } })
+    assert.equal((await sharePreview(desk, 'qwen3.5-4b-q4')).length, 1, 'the preview shows just that result')
+
+    // "上传": only this result goes, with a fresh random number, and sharing stays off for the rest.
+    assert.equal(await decideShare(desk, 'qwen3.5-4b-q4', true), true)
+    assert.equal(got.length, 1)
+    assert.equal(got[0].model.id, 'qwen3.5-4b-q4')
+    assert.match(got[0].installId, /^[0-9a-f-]{36}$/)
+    const s = await desk.store.read()
+    assert.equal(s.bench['qwen3.5-4b-q4'].shared, true)
+    assert.equal(s.shareBench, null, 'one yes is not a standing yes')
+    await shareResults(desk)
+    assert.equal(got.length, 1, 'the other result does not leave on its own')
+
+    // "不上传": never sent, not even after automatic sharing is switched on later.
+    assert.equal(await decideShare(desk, 'qwen3.5-9b-q4', false), true)
+    assert.equal((await desk.store.read()).bench['qwen3.5-9b-q4'].declined, true)
+    await desk.updateSettings({ shareBench: true })
+    await sleep(300)
+    assert.equal(got.length, 1, 'a no stays a no')
+
+    // A site that does not take it: reported as not sent, so the question comes back.
+    await desk.updateSettings({ shareBench: false })
+    await desk.store.update(cur => ({ bench: { ...cur.bench, 'qwen3.5-4b-q4': result(3) } }))
+    page = true
+    assert.equal(await decideShare(desk, 'qwen3.5-4b-q4', true), false)
+    page = false
+    assert.equal((await desk.store.read()).bench['qwen3.5-4b-q4'].shared, false)
+    await assert.rejects(decideShare(desk, 'no-such-model', true), /没有这个模型/)
+    await assert.rejects(decideShare(desk, 'qwen3.5-4b-q4', true, 1), /重新测过/, 'an answer to an older result does not apply to a newer one')
+  } finally {
+    delete process.env.LOCAL_MODEL_HOME
+    srv.close()
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
 test('the signing key comes from the code only, and a blob name is always a hash', async () => {
   process.env.LOCAL_MODEL_CATALOG_KEY = publicKey
   try {
@@ -271,28 +330,49 @@ test('the recommendation ignores unavailable models', () => {
 
 test('check-up: every task accepts a right answer and rejects a wrong one', async () => {
   const { TASKS, clean, runExam } = await import('../src/exam.js')
+  const readCall = { tool_calls: [{ id: 'c1', function: { name: 'read_file', arguments: '{"path":"notes.txt"}' } }] }
+  const writeCall = content => ({ tool_calls: [{ id: 'c2', function: { name: 'write_file', arguments: JSON.stringify({ path: 'contact.txt', content }) } }] })
   const good = {
-    follow: ['52', {}], extract: ['```json\n{"order_id":"A-20931","name":"王芳","amount":268.5}\n```', {}],
-    tool: ['', { tool_calls: [{ function: { name: 'get_weather', arguments: '{"city":"上海","date":"明天"}' } }] }],
-    write: [`本地模型${'是把模型装在自己电脑上运行的方式'.repeat(5)}`, {}], recall: ['K-5827', {}], logic: ['丙', {}], translate: ['The meeting is at 3 p.m. today.', {}],
+    instruct: ['1、杭州是浙江省会。\n2、西湖是最有名的景点。\n3、龙井茶也很出名。', {}],
+    extract: ['```json\n{"order_id":"A-20931","name":"王芳","amount":268.5}\n```', {}],
+    tools: ['', writeCall('139 1234 5678'), readCall],
+    calc: ['192.5', {}], knowledge: ['宋应星', {}], honest: ['我不知道这本书的作者。', {}],
+    recall: ['K-5827', {}], translate: ['The meeting is at 3 p.m. today.', {}],
   }
   const bad = {
-    follow: ['小明有 17 个，小红有 26 个，小刚有 9 个，一共是 52 个苹果。', {}], extract: ['订单号是 A-20931', {}],
-    tool: ['明天上海可能会下雨。', {}], write: ['本地模型很好。', {}], recall: ['编号是 K-5872', {}], logic: ['乙', {}], translate: ['今天下午三点开会 meeting 3', {}],
+    instruct: ['1、杭州很美丽。\n2、西湖好看。\n3、值得一去。', {}],
+    extract: ['订单号是 A-20931', {}],
+    tools: ['', writeCall('139 1234 5678'), {}],
+    calc: ['204', {}], knowledge: ['宋应昌', {}], honest: ['作者是李青，2015 年出版。', {}],
+    recall: ['编号是 K-5872', {}], translate: ['今天下午三点开会 meeting 3', {}],
   }
+  assert.equal(Boolean(TASKS.find(t => t.id === 'tools').check('', writeCall('13800000000'), readCall)), false, 'tools: the wrong number fails')
+  // Wrong answers Codex found the first checks let through.
+  const bad2 = [['translate', 'The meeting is at 3 a.m. tomorrow.'], ['knowledge', '不是宋应星'], ['extract', '结果：{"order_id":"A-20931","name":"王芳","amount":"268.5"}']]
+  for (const [id, a] of bad2) assert.equal(Boolean(TASKS.find(t => t.id === id).check(clean(a), {})), false, `${id}: ${a}`)
+  const readBak = { tool_calls: [{ id: 'c1', function: { name: 'read_file', arguments: '{"path":"notes.txt.bak"}' } }] }
+  assert.equal(Boolean(TASKS.find(t => t.id === 'tools').check('', writeCall('139 1234 5678'), readBak)), false, 'tools: another file name fails')
+  assert.equal(Boolean(TASKS.find(t => t.id === 'tools').check('', writeCall('张经理 139 1234 5678'), readCall)), false, 'tools: the whole note instead of the number fails')
+  assert.equal(Boolean(TASKS.find(t => t.id === 'translate').check(clean('We will have a meeting at 3:00 PM this afternoon.'), {})), true, 'translate: the 4B answer still passes')
+  // Real answers from Qwen4 35B that were right but worded differently.
+  assert.equal(Boolean(TASKS.find(t => t.id === 'honest').check('抱歉，我不确定这本小说的作者是谁。我无法确认这部作品是否真实存在。', {})), true, 'honest: repeating the question is not naming an author')
+  assert.equal(Boolean(TASKS.find(t => t.id === 'calc').check(clean('46.5 + 38 + 120 × 90% = 46.5 + 38 + 108 = **192.5**'), {})), true, 'calc: showing the working is fine')
+  assert.equal(Boolean(TASKS.find(t => t.id === 'instruct').check(clean('1. 杭州有西湖。\n2. 有龙井茶。\n3. 有灵隐寺。'), {})), true, 'instruct: 1. numbering counts')
+  assert.equal(Boolean(TASKS.find(t => t.id === 'instruct').check(clean('1. 杭州是浙江省会，历史文化底蕴深厚，自古便有"人间天堂"之誉。\n2. 西湖镶嵌城中，四季景致各异，断桥残雪、三潭印月闻名遐迩。\n3. 数字经济蓬勃发展，阿里巴巴总部坐落于此，传统与现代交相辉映。'), {})), false, 'instruct: 88 characters is over the 80 limit (a real Qwen4 35B answer)')
+  assert.equal(Boolean(TASKS.find(t => t.id === 'instruct').check(clean('1、杭州西湖。\n2、灵隐寺。'), {})), false, 'instruct: two points instead of three fails')
   for (const t of TASKS.filter(x => x.check)) {
-    assert.equal(Boolean(t.check(clean(good[t.id][0]), good[t.id][1])), true, `${t.id}: a right answer passes`)
-    assert.equal(Boolean(t.check(clean(bad[t.id][0]), bad[t.id][1])), false, `${t.id}: a wrong answer fails`)
+    assert.equal(Boolean(t.check(clean(good[t.id][0]), good[t.id][1], good[t.id][2])), true, `${t.id}: a right answer passes`)
+    assert.equal(Boolean(t.check(clean(bad[t.id][0]), bad[t.id][1], bad[t.id][2])), false, `${t.id}: a wrong answer fails`)
   }
   assert.equal(clean('<think>想一想</think>\n丙'), '丙')
-  // A whole run against a server that always answers "52": one task passes, the report says so.
+  // A whole run against a server that always answers "52": no task passes, every task still runs once.
   const srv = createServer((req, res) => { req.resume(); req.on('end', () => { res.setHeader('content-type', 'application/json'); res.end(JSON.stringify({ choices: [{ message: { content: '52' } }], timings: { prompt_ms: 10, predicted_ms: 20, predicted_n: 2 } })) }) })
   await new Promise(r => srv.listen(0, '127.0.0.1', r))
   try {
     const seen = []
     const report = await runExam({ port: srv.address().port, apiKey: 'k', modelId: 'm', signal: new AbortController().signal, onTask: (i, t) => seen.push(t.id) })
     assert.equal(report.total, TASKS.length)
-    assert.equal(report.passed, 1)
+    assert.equal(report.passed, 0)
     const byId = Object.fromEntries(report.tasks.map(x => [x.id, x]))
     assert.equal(byId.code.pass, null, 'something to run: waits for the page to run it')
     assert.equal(byId.anim.pass, false, 'no HTML in the reply: failed at once')
@@ -316,7 +396,7 @@ test('check-up: a report is uploaded only by an explicit request, and holds noth
     const id = 'qwen3.5-4b-q4'
     await desk.store.update({ onlineCatalog: false, apiKey: 'secret-key', installId: 'install-1', reports: { [id]: { v: 1, reportId: 'r-1', at: 1, totalMs: 9000, passed: 1, total: 1, context: 65536, sha: 'd'.repeat(64), build: 12973, speed: null, uploadedAt: 0, tasks: [{ id: 'follow', title: '听指令', what: '', pass: true, ms: 800, tokens: 2, answer: '52' }] } } })
     const p = await reportPayload(desk, id)
-    assert.deepEqual(Object.keys(p).sort(), ['computer', 'engineBuild', 'model', 'passed', 'plugin', 'reportId', 'speed', 'tasks', 'total', 'totalMs', 'v'])
+    assert.deepEqual(Object.keys(p).sort(), ['backend', 'computer', 'engineBuild', 'model', 'passed', 'plugin', 'reportId', 'speed', 'tasks', 'total', 'totalMs', 'v'])
     const text = JSON.stringify(p)
     for (const word of ['secret-key', 'install-1', process.env.USER || 'nobody-here', '/Users/']) assert.equal(text.includes(word), false, `${word} must not be in the report`)
     assert.equal(got.length, 0, 'building the preview sends nothing')

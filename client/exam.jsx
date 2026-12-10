@@ -53,7 +53,7 @@ export function ExamCard({ state, reload }) {
   const running = isRunning(job) && job.target === model.id
   const start = () => attempt(() => post('exam/start')).then(reload)
   return (
-    <Card title="一键体检" hint={`让「${model.name}」做 10 道小题：听指令、整理信息、调用工具、推理、写作、长文里找信息、翻译，再写一个小程序、做一个烟花动画、画一幅画。看看它在这台电脑上能干什么活、要多久。`}
+    <Card title="一键体检" hint={`让「${model.name}」做 11 道小题：听指令、整理信息、连着用工具、算账、冷知识、会不会胡编、长文里找信息、翻译，再写一个小程序、做一个烟花动画、画一幅画。看看它在这台电脑上能干什么活、要多久。`}
       actions={running ? null : <Button kind={model.report ? 'normal' : 'primary'} onClick={start}>{model.report ? '重新体检' : '开始体检'}</Button>}>
       {running ? <JobProgress job={job} onChanged={reload} big /> : null}
       {!running && job?.status === 'error' && job.target === model.id ? <p className="lm-error">{job.error}</p> : null}
