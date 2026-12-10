@@ -1,14 +1,16 @@
-// dsh-local-model browser half: sidebar entry + the "本地模型" page.
+// dsh-hxm-bdmx browser half: sidebar entry + the "本地模型" page.
 import React from 'react'
-import { get, gb, isRunning, post } from './api.js'
+import { get, isRunning, post } from './api.js'
 import { Hero } from './hero.jsx'
-import { FamilyList } from './families.jsx'
+import { SystemCheck } from './checkup.jsx'
 import { JobProgress } from './models.jsx'
+import { ModelPicker } from './picker.jsx'
 import { Settings } from './settings.jsx'
-import { Links } from './share.jsx'
+import { Links, ResultDialog } from './share.jsx'
 import css from './styles.css'
 import { attempt, Button, Card, Toaster, toast } from './ui.jsx'
-import { Callout, FitBadge, FitLegend, FitMeters } from './viz.jsx'
+import { UpdateNotice } from './update.jsx'
+import { Callout } from './viz.jsx'
 
 const PANEL_ID = 'local-model'
 
@@ -32,55 +34,54 @@ function useDeskState() {
   return { state, error, reload, busy }
 }
 
-function hardwareLine(hw, freeBytes) {
-  const disk = freeBytes !== null ? ` · 硬盘剩余 ${gb(freeBytes)}` : ''
-  if (hw.gpu.kind === 'apple') return `${hw.gpu.name} · 内存 ${gb(hw.ramBytes)}${disk}`
-  if (hw.gpu.kind === 'nvidia') return `${hw.gpu.name} · 显存 ${gb(hw.gpu.vramBytes)} · 内存 ${gb(hw.ramBytes)}${disk}`
-  return `${hw.cpu || '电脑'} · 内存 ${gb(hw.ramBytes)}${disk}`
+const TAB_KEY = 'dsh-local-model:tab'
+function readTab() {
+  try { return window.localStorage.getItem(TAB_KEY) === 'uncensored' ? 'uncensored' : 'official' } catch { return 'official' }
 }
 
-function hardwareHint(hw) {
-  if (hw.gpu.kind === 'apple') return '苹果芯片的内存和显存是共用的，其中一大半可以给模型用。'
-  if (hw.gpu.kind === 'nvidia') return '模型优先放进显存；放不下的部分会用内存，能跑但会明显变慢。'
-  // What running on the CPU means for the user is said once, in the notice under the meters.
-  if (hw.gpu.kind === 'other') return `检测到显卡 ${hw.gpu.name}，但读不到它的显存大小，下面按只用 CPU 估算。`
-  return '没有检测到独立显卡。'
-}
-
-const LIST_OPEN_KEY = 'dsh-local-model:list-open'
-function readListOpen() {
-  try { return window.localStorage.getItem(LIST_OPEN_KEY) === '1' } catch { return false }
-}
-
-/** Every model, folded away by default: a beginner only needs the recommendation above it. */
-function ModelList({ state, reload, busy, onStart }) {
-  const [open, setOpen] = React.useState(readListOpen)
-  const toggle = (next) => {
-    setOpen(next)
-    try { window.localStorage.setItem(LIST_OPEN_KEY, next ? '1' : '0') } catch {}
-  }
-  // Something is happening in a row that the top card does not show (a plain download, an import): keep it in sight.
-  const rowBusy = state.jobs.some(j => isRunning(j) && !j.autoStart && (j.kind === 'download' || j.kind === 'import'))
-  // Same for a failure: the top card only shows the recommended model's, and only while no model is running.
-  const ready = state.server.running && state.server.ready
-  const newest = new Map()
-  for (const j of state.jobs) if (j.key.startsWith('model:') && !newest.has(j.key)) newest.set(j.key, j)
-  const rowFailed = [...newest.values()].some(j => j.status === 'error' && (ready || j.target !== state.recommended))
-  if (!open && !rowBusy && !rowFailed && state.recommended) {
-    const others = state.models.length - 1
-    return <Button className="lm-fold" kind="ghost" small onClick={() => toggle(true)}>{`换一个模型（还有 ${others} 个可选）`}</Button>
-  }
+/** The two kinds of builds, kept apart: the official list stays clean, the other one is a deliberate click away. */
+function Tabs({ tab, onChange }) {
   return (
-    <Card title="全部模型" hint="按家族分组，和这台电脑越合适的排得越靠前。"
-      actions={state.recommended ? <Button small kind="ghost" onClick={() => toggle(false)}>收起</Button> : null}>
-      <FitLegend />
-      <FamilyList state={state} reload={reload} busy={busy} onStart={onStart} />
+    <div className="lm-tabs" role="tablist">
+      {[['official', '官方版'], ['uncensored', '去拒答版']].map(([key, name]) => (
+        <button key={key} type="button" role="tab" aria-selected={tab === key} className={tab === key ? 'is-on' : ''} onClick={() => onChange(key)}>{name}</button>
+      ))}
+    </div>
+  )
+}
+
+/** Shown once, before any uncensored build is listed: what they are, what to expect, and a plain yes. */
+function UncensoredIntro({ reload }) {
+  return (
+    <Card title="去拒答版是什么">
+      <p className="lm-muted">它们是社区作者在千问官方模型上修改出来的版本，去掉了「拒绝回答」的限制，俗称越狱版。大小和对应的官方版差不多。</p>
+      <Callout tone="warn" title="用之前要知道">
+        可能生成不当内容，用在什么场合请自己把关。它们只能从海外的 Hugging Face 下载，国内网络可能很慢。5 个版本里我们只实测过最小的那个，其余的只核对过文件。
+      </Callout>
+      <div className="lm-row">
+        <Button kind="primary" onClick={() => attempt(() => post('settings', { showUncensored: true })).then(reload)}>我了解了，显示去拒答版</Button>
+      </div>
     </Card>
+  )
+}
+
+function GearIcon() {
+  return (
+    <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <circle cx="8" cy="8" r="2.1" />
+      <path d="M8 1.6v1.7M8 12.7v1.7M1.6 8h1.7M12.7 8h1.7M3.5 3.5l1.2 1.2M11.3 11.3l1.2 1.2M3.5 12.5l1.2-1.2M11.3 4.7l1.2-1.2" />
+    </svg>
   )
 }
 
 function Page({ goChat }) {
   const { state, error, reload, busy } = useDeskState()
+  const [settingsOpen, setSettingsOpen] = React.useState(false)
+  const [tab, setTab] = React.useState(readTab)
+  const changeTab = (next) => {
+    setTab(next)
+    try { window.localStorage.setItem(TAB_KEY, next) } catch {}
+  }
 
   const start = React.useCallback(id => attempt(() => post('model/start', { id })).then(reload), [reload])
 
@@ -88,11 +89,19 @@ function Page({ goChat }) {
     return <div className="lm-root"><style>{css}</style><div className="lm-empty">{error ? <><p>本地模型页面加载失败：{error}</p><Button onClick={() => reload()}>重试</Button></> : <><span className="lm-spin" /> 正在检测这台电脑</>}</div></div>
   }
   const supported = state.support?.ok !== false
-  const noGpu = state.hardware.gpu.kind === 'none' || state.hardware.gpu.kind === 'other'
-  // The meters describe the model in play: the one running, else the one being prepared, else the recommendation.
+  // The host half only reloads when DSH restarts; the page reloads with a refresh. A host that started before this
+  // page was built (or that is too old to say when it started) is running older code than the page.
+  const staleHost = !(state.hostStartedAt >= __LM_BUILT_AT__)
+  // Each tab lists its own kind only. The uncensored tab starts with an explanation until the user says yes
+  // (an uncensored build that is already installed is listed either way, so it can be stopped or deleted).
+  const models = state.models.filter(m => Boolean(m.uncensored) === (tab === 'uncensored'))
+  const pick = tab === 'uncensored' ? state.recommendedUncensored : state.recommended
+  const needIntro = tab === 'uncensored' && !state.settings.showUncensored && !models.length
+  // "查看详情" on the computer line describes the model in play: running, else being prepared, else this tab's pick.
   const preparing = state.jobs.find(j => isRunning(j) && (j.key === 'server' || j.autoStart))
-  const focusId = (state.server.running && state.server.modelId) || preparing?.target || state.recommended
+  const focusId = (state.server.running && state.server.modelId) || preparing?.target || pick
   const focus = state.models.find(m => m.id === focusId && m.fit?.budgetBytes !== undefined)
+  const ideal = state.models.find(m => m.id === state.ideal)
   return (
     <div className="lm-root">
       <style>{css}</style>
@@ -101,11 +110,14 @@ function Page({ goChat }) {
           <header className="lm-row lm-wrap">
             <div className="lm-grow">
               <h2>本地模型</h2>
-              <p className="lm-muted">把 AI 模型装在你自己的电脑上，对话内容不出这台电脑，也不花钱。</p>
+              <p className="lm-muted">本地模型交流站 <a href="https://bdmx.ai" target="_blank" rel="noreferrer">bdmx.ai</a>，内有免费交流群。</p>
             </div>
-            <Button small kind="ghost" onClick={() => reload(true)}>重新检测</Button>
+            {supported ? <Button className="lm-gear" onClick={() => setSettingsOpen(v => !v)}><GearIcon />设置</Button> : null}
           </header>
 
+          {supported ? <UpdateNotice /> : null}
+          {supported ? <ResultDialog state={state} reload={reload} /> : null}
+          {staleHost ? <Callout tone="warn" title="插件更新了，重启 DeepSeek Harness 后才完整生效">现在看到的是新页面，但后台还是旧版本，部分新功能暂时用不了。完全退出 DeepSeek Harness 再打开就好，正在运行的模型会自动重新启动。</Callout> : null}
           {error ? (
             <div className="lm-row lm-wrap lm-stale">
               <span className="lm-grow lm-small">和 DSH 的连接断了（{error}），下面显示的是上一次读到的状态。</span>
@@ -113,23 +125,22 @@ function Page({ goChat }) {
             </div>
           ) : null}
 
-          <Card title="你的电脑" hint={supported ? hardwareHint(state.hardware) : ''}>
-            <p className="lm-hw">{hardwareLine(state.hardware, state.freeBytes)}</p>
-            {supported && focus ? <FitMeters model={focus} hardware={state.hardware} freeBytes={state.freeBytes} diskTotalBytes={state.diskTotalBytes} /> : null}
-            {supported && focus ? <p className="lm-verdict"><span className="lm-small lm-muted">这台电脑跑「{focus.name}」：</span><FitBadge fit={focus.fit} bench={focus.bench} withMeaning /></p> : null}
-            {/* Measured on an i7-10700K with Qwen3.5 4B, CPU only: ~85 prompt tok/s, so DSH's ~10K-token first turn takes ~2 min. */}
-            {supported && noGpu ? <Callout tone="note" title="这台电脑会用 CPU 来跑">模型启动后的第一句话要等一两分钟（DSH 要先读完一万多字的说明），之后会快很多。有独立显卡或苹果芯片的电脑会快得多。</Callout> : null}
-          </Card>
+          {/* Opens right under the button that opened it, not at the far end of the page. */}
+          {supported && settingsOpen ? <Settings state={state} reload={reload} onClose={() => setSettingsOpen(false)} /> : null}
+
+          <SystemCheck state={state} focus={supported ? focus : null} onRecheck={() => reload(true)} />
 
           <Hero state={state} reload={reload} busy={busy} onStart={start} goChat={goChat} />
 
-          {supported ? <ModelList state={state} reload={reload} busy={busy} onStart={start} /> : null}
+          {supported ? <Tabs tab={tab} onChange={changeTab} /> : null}
+          {supported && needIntro ? <UncensoredIntro reload={reload} /> : null}
+          {supported && tab === 'uncensored' && models.length ? <p className="lm-small lm-warn">去拒答版由社区作者修改，可能生成不当内容，只能从海外下载。除了最小的那个，其余我们还没有实测过。</p> : null}
+          {supported && tab === 'official' && ideal && state.recommended && ideal.id !== state.recommended ? <p className="lm-small lm-warn">按内存这台电脑能用更好的「{ideal.name}」，但硬盘放不下，所以先推荐了小一号的。腾出空间后在「查看详情」里重新检测。</p> : null}
+          {supported && !needIntro && models.length ? <ModelPicker state={state} models={models} pick={pick} busy={busy} reload={reload} onStart={start} /> : null}
 
           {state.jobs.filter(j => j.key === 'runtime').slice(0, 1).map(j => <JobProgress key={j.id} job={j} onChanged={reload} />)}
 
           <Links links={state.links} />
-
-          {supported ? <Settings state={state} reload={reload} /> : null}
         </div>
       </div>
       <Toaster />
@@ -166,5 +177,5 @@ export function apply(ctx) {
     id: PANEL_ID,
     order: 7,
     label: () => '本地模型',
-  }, PanelIcon)), 'dsh-local-model: sidebar entry')
+  }, PanelIcon)), 'dsh-hxm-bdmx: sidebar entry')
 }

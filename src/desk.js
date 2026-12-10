@@ -17,6 +17,7 @@ import { mergeCatalog, RemoteCatalog } from './remote.js'
 import { installedServer, installRuntime, RUNTIME_BUILD, systemSupport } from './runtime.js'
 import { ModelServer, serverArgs, vcRuntimeError } from './server.js'
 import { Store } from './store.js'
+import { checkUpdate } from './update.js'
 
 const busyError = msg => Object.assign(new Error(msg), { status: 409 })
 const badRequest = msg => Object.assign(new Error(msg), { status: 400 })
@@ -45,6 +46,8 @@ export function parseSources(list) {
 export class Desk {
   constructor(ctx) {
     this.ctx = ctx
+    /** When this host half was loaded: the page compares it with its own build time to spot a stale host. */
+    this.startedAt = Date.now()
     this.paths = layout(dataRoot())
     this.lib = new Library(this.paths)
     /** The catalog this plugin version ships with; lib.catalog is this plus the online list. */
@@ -194,13 +197,14 @@ export class Desk {
       measuring: this.benchRun?.modelId || null,
       // An unsupported computer gets no recommendation: nothing here can start on it.
       recommended: support.ok ? ranked.recommended : null,
+      recommendedUncensored: support.ok && settings.showUncensored ? ranked.recommendedUncensored : null,
       ideal: support.ok ? ranked.ideal : null,
       runtime: { build: RUNTIME_BUILD, installed: Boolean(await installedServer(this.paths.runtime)) },
       server: this.server.status(),
       link: linkStatus(this.ctx),
       jobs: this.jobs.list(),
       freeBytes,
-      diskTotalBytes: this.diskTotalBytes || 0,
+      diskTotalBytes: this.diskTotalBytes || 0, hostStartedAt: this.startedAt,
       dataRoot: this.paths.root,
     }
   }
@@ -427,6 +431,7 @@ export class Desk {
     if (patch.makeDefault !== undefined) next.makeDefault = Boolean(patch.makeDefault)
     if (patch.showUncensored !== undefined) next.showUncensored = Boolean(patch.showUncensored)
     if (patch.ownSources !== undefined) next.ownSources = parseSources(patch.ownSources)
+    if (patch.checkUpdates !== undefined) next.checkUpdates = Boolean(patch.checkUpdates)
     if (patch.onlineCatalog !== undefined) { next.onlineCatalog = Boolean(patch.onlineCatalog); this.staleCatalog() }
     // Consent is a plain yes or no: anything else ("false", 1, an object) is refused instead of read as a yes.
     if (patch.shareBench !== undefined) {
@@ -444,6 +449,8 @@ export class Desk {
   async resume() {
     const { active, pending } = await this.store.read()
     await this.syncCatalog(await this.store.read())
+    // Once a day at most; never holds up bringing the model back.
+    checkUpdate(this).catch(() => {})
     const m = active && this.lib.catalog.find(x => x.id === active.id)
     try {
       if (!active) await this.releaseLink()

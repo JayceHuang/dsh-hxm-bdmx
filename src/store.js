@@ -29,6 +29,13 @@ export const DEFAULT_STATE = {
   shareBench: null,
   /** Random number that keeps one computer from being counted twice. Made when sharing is switched on. */
   installId: null,
+  /** Look for a newer plugin version on npm, at most once a day (only the version number is read). */
+  checkUpdates: true,
+  /** The last answer about the latest version ({ at, version, notes }). */
+  updateCheck: null,
+  /** Random number sent with the update check, replaced every calendar month (pingMonth, "2026-12"). */
+  pingId: null,
+  pingMonth: null,
   /** DSH's default model before we replaced it ({} when none was set). */
   previousDefault: null,
 }
