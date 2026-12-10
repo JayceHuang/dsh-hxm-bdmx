@@ -1,0 +1,17 @@
+模型清单与体检题目的使用许可
+
+本目录下的模型清单（models.json），以及本项目里一键体检的题目文本（见 src/exam.js 中的 TASKS），
+采用知识共享 署名 4.0 国际许可协议（CC BY 4.0）授权。
+
+你可以自由地复制、传播、改编这些内容，包括用于商业目的，只要你：
+- 注明出处：木哥（黄小木），bdmx.ai，并给出本项目的链接 https://github.com/JayceHuang/dsh-hxm-bdmx ；
+- 给出许可协议的链接；
+- 说明是否做了修改。
+
+协议全文：https://creativecommons.org/licenses/by/4.0/legalcode.zh-hans
+
+The model catalog (models.json) and the check-up task texts (TASKS in src/exam.js) are licensed under
+Creative Commons Attribution 4.0 International (CC BY 4.0). Credit: Muge (Huang Xiaomu), bdmx.ai,
+https://github.com/JayceHuang/dsh-hxm-bdmx . Full text: https://creativecommons.org/licenses/by/4.0/legalcode
+
+清单中列出的各个模型文件不属于本项目，遵守各自发布者的协议。

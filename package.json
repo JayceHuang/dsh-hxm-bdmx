@@ -33,7 +33,7 @@
     "llama.cpp",
     "qwen"
   ],
-  "license": "MIT",
+  "license": "Apache-2.0",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/JayceHuang/dsh-hxm-bdmx.git"
@@ -55,6 +55,8 @@
     "docs/images",
     "cordis.patch.yml",
     "README.md",
-    "LICENSE"
-  ]
+    "LICENSE",
+    "NOTICE"
+  ],
+  "author": "木哥（黄小木） (https://bdmx.ai)"
 }

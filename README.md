@@ -165,6 +165,8 @@ DSH_HOME=/tmp/lm-dsh dsh web --port 3090
 
 ## 致谢与协议
 
-MIT 协议。
+**代码**：Apache License 2.0。可以免费使用、修改、分发和商用，条件是保留版权声明，并带上 [NOTICE](NOTICE) 文件里的出处说明：本项目由木哥（黄小木）开发，出自 bdmx.ai。协议不授权使用作者的名字和「bdmx」等标识做宣传。
+
+**模型清单和体检题目**：CC BY 4.0。可以自由引用、改编，包括商用，条件是注明出处（木哥，bdmx.ai，附本项目链接）。详见 [catalog/LICENSE](catalog/LICENSE)。
 
 推荐算法的思路（常驻权重 + 上下文缓存 + 计算开销，对比可用内存）参考了 Osmantic ODS 的模型选择逻辑（Apache-2.0）。页面上的厂商图标形状来自 MIT 协议的 @lobehub/icons，图标对应的商标归各自的权利人所有，这里只用来标明模型出自哪家。推理引擎是 [llama.cpp](https://github.com/ggml-org/llama.cpp)（MIT），模型文件来自 Unsloth 在魔搭和 Hugging Face 上发布的 GGUF 量化版本；去拒答版来自 SC117、huihui-ai 和 mradermacher 在 Hugging Face 上发布的版本。各模型遵守各自的协议。
