@@ -19,6 +19,10 @@
 
 ## 安装和使用：全程点鼠标，不用命令行
 
+还没装 DeepSeek Harness 的话，先去官网 [deepseek.com/harness](https://www.deepseek.com/harness) 下载桌面版，目前支持苹果芯片的 Mac 和 64 位 Windows。
+
+**已经能在 DSH 里和 AI 对话的话，一句话就能装**：在对话框里发「帮我安装 dsh-hxm-bdmx 插件」，DSH 弹出授权时点「允许一次」，装好后刷新页面，左边栏就会出现「本地模型」。刚装好 DSH、还没登录账号的话，对话框里没有 AI 可用，请按下面的步骤点几下鼠标安装。
+
 1. 打开 DeepSeek Harness。第一次打开会弹出「开始使用：登录 DeepSeek 账号或添加 API Key」，只想用本地模型的话直接关掉这个弹窗。
 2. 左边栏点「插件」，再点右上角的「添加插件」。
 
