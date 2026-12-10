@@ -178,6 +178,8 @@ test('a download that finishes while another model is loading still starts after
 test('nothing new starts while DSH is closing', async () => {
   await withDesk(async (make) => {
     const desk = make()
+    const before = Date.now()
+    assert.ok((await desk.state()).hostStartedAt <= before && desk.startedAt > 0, 'the page is told when this host half started')
     desk.closing = true
     await assert.rejects(desk.downloadModel(A), /正在关闭/)
     assert.throws(() => desk.startModel(A), /正在关闭/)

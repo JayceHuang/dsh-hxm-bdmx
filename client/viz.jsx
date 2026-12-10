@@ -30,7 +30,6 @@ export function Meter({ label, value, limit, total, valueText, limitText, restTe
           <div className="lm-meter-fill" style={{ width: `${Math.min(100, ratio * 100)}%` }} />
         </div>
       </div>
-      {dense ? null : <p className="lm-meter-note">{ratio > 1 ? '放不下' : ratio > 0.85 ? '比较紧' : '够用'}{restText ? ` · ${restText}` : ''}</p>}
     </div>
   )
 }
@@ -43,6 +42,7 @@ export function StatRow({ items }) {
         <div key={it.label} className="lm-stat" title={it.hint || ''}>
           <span className="lm-stat-label">{it.label}</span>
           <span className="lm-stat-value">{it.value}<small>{it.unit}</small></span>
+          {it.sub ? <span className="lm-stat-sub">{it.sub}</span> : null}
         </div>
       ))}
     </div>
@@ -105,16 +105,6 @@ export function FitBadge({ fit, bench, withMeaning }) {
   )
 }
 
-/** The four levels side by side, so the icons are explained once. */
-export function FitLegend() {
-  const items = [['smooth', '放心用'], ['ok', '能用，内存比较紧'], ['slow', '回复要等'], ['no', '内存不够']]
-  return (
-    <div className="lm-legend">
-      {items.map(([level, text]) => <span key={level} className={`lm-fit is-${level}`}><FitIcon level={level} /><span>{FIT_WORD[level]}</span><span className="lm-fit-meaning">{text}</span></span>)}
-    </div>
-  )
-}
-
 /** A notice that must not be missed: something to know (note), to watch (warn), or that stops you (stop). */
 export function Callout({ tone = 'note', title, children }) {
   const level = tone === 'stop' ? 'no' : tone === 'warn' ? 'ok' : 'slow'
@@ -123,19 +113,6 @@ export function Callout({ tone = 'note', title, children }) {
       <FitIcon level={tone === 'note' ? 'slow' : level} size={18} />
       <div><strong>{title}</strong>{children ? <p>{children}</p> : null}</div>
     </div>
-  )
-}
-
-export function Stepper({ names, current }) {
-  return (
-    <ol className="lm-stepper">
-      {names.map((name, i) => (
-        <li key={name} className={i < current ? 'is-done' : i === current ? 'is-now' : ''} aria-current={i === current ? 'step' : undefined}>
-          <span className="lm-stepper-dot">{i + 1}</span>
-          <span className="lm-stepper-name">{name}</span>
-        </li>
-      ))}
-    </ol>
   )
 }
 

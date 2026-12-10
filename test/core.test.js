@@ -237,3 +237,15 @@ test('a source that crawls is dropped for the next one, and the download resumes
     await rm(dir, { recursive: true, force: true })
   }
 })
+
+test('uncensored builds get their own pick, and never take the main one', () => {
+  for (const ram of [8, 16, 32, 64]) {
+    const r = rankCatalog(catalog, mac(ram))
+    assert.equal(catalog.find(m => m.id === r.recommended).uncensored || false, false, `${ram}G: the recommendation is an official build`)
+    assert.equal(catalog.find(m => m.id === r.recommendedUncensored).uncensored, true, `${ram}G: the second pick is an uncensored build`)
+  }
+  assert.equal(rankCatalog(catalog, mac(64)).recommendedUncensored, 'qwen4-35b-a3b-q4-unc')
+  assert.equal(rankCatalog(catalog, mac(8)).recommendedUncensored, 'qwen3.5-4b-unc')
+  assert.equal(rankCatalog(catalog, mac(64), m => m.id !== 'qwen4-35b-a3b-q4-unc').recommendedUncensored, 'qwen4-35b-a3b-q3-unc', 'the disk rule applies to it too')
+  assert.equal(rankCatalog(catalog.filter(m => !m.uncensored), mac(64)).recommendedUncensored, null)
+})

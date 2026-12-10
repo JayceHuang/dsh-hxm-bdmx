@@ -16,6 +16,8 @@ const options = {
   jsxFragment: 'React.Fragment',
   external: ['react'],
   loader: { '.css': 'text' },
+  // When this page was built and for which version: shown in settings, and compared with when the host half started.
+  define: { __LM_BUILT_AT__: String(Date.now()), __LM_VERSION__: JSON.stringify(pkg.version) },
   minify: !process.argv.includes('--watch'),
   legalComments: 'none',
   banner: { js: `window.__ModuleLoader__.load({id:${JSON.stringify(pkg.name)},factory:(require)=>{const module={exports:{}};const exports=module.exports;` },

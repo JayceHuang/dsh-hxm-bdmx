@@ -81,11 +81,13 @@ export function fitModel(model, hw) {
  */
 export function rankCatalog(models, hw, fitsDisk = () => true) {
   const rows = models.map(m => ({ ...m, fit: fitModel(m, hw) }))
-  // Recommend official builds only. When nothing fits in fast memory, every candidate runs on CPU or spills, and the
-  // first reply already takes a minute on the smallest model: recommend the lightest instead of the best.
-  const pick = (usable) => {
+  // The recommendation is an official build. The community "uncensored" builds get a pick of their own, made the
+  // same way among themselves; whether it is shown is up to the caller (only once the user has turned them on).
+  // When nothing fits in fast memory, every candidate runs on CPU or spills, and the first reply already takes a
+  // minute on the smallest model: recommend the lightest instead of the best.
+  const pick = (usable, uncensored = false) => {
     for (const lv of ['smooth', 'ok', 'slow']) {
-      const pool = rows.filter(r => r.fit.level === lv && !r.uncensored && !r.unavailable && usable(r))
+      const pool = rows.filter(r => r.fit.level === lv && Boolean(r.uncensored) === uncensored && !r.unavailable && usable(r))
       if (!pool.length) continue
       return lv === 'slow'
         ? pool.reduce((a, c) => (c.fit.needBytes < a.fit.needBytes ? c : a)).id
@@ -95,6 +97,7 @@ export function rankCatalog(models, hw, fitsDisk = () => true) {
   }
   const ideal = pick(() => true)
   const recommended = pick(fitsDisk)
+  const recommendedUncensored = pick(fitsDisk, true)
   rows.sort((a, c) => (LEVEL_ORDER[c.fit.level] - LEVEL_ORDER[a.fit.level]) || (c.rank - a.rank))
-  return { rows, recommended, ideal }
+  return { rows, recommended, ideal, recommendedUncensored }
 }

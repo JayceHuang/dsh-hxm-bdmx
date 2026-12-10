@@ -147,7 +147,7 @@ export class ModelServer {
     const vc = vcRuntimeError(dirname(o.exe))
     if (vc) throw vc
     const port = await freePort(o.port)
-    if (!port) throw new Error(`端口 ${o.port} 和它后面的 100 个端口都被占用了，请在高级设置里换一个端口`)
+    if (!port) throw new Error(`端口 ${o.port} 和它后面的 100 个端口都被占用了，请在设置里换一个端口`)
     const args = typeof o.args === 'function' ? o.args(port) : o.args
     const logFile = join(this.logDir, 'server.log')
     await mkdir(dirname(logFile), { recursive: true })
@@ -185,7 +185,7 @@ export class ModelServer {
       if (spawnError) {
         this.child = null
         this.info = null
-        throw new Error(`推理引擎没能启动（${spawnError.code || spawnError.message}），可以在高级设置里查看日志，或删除后重新安装`)
+        throw new Error(`推理引擎没能启动（${spawnError.code || spawnError.message}），可以在设置里查看日志，或删除后重新安装`)
       }
       if (child.exitCode !== null || child.signalCode) {
         this.lastError = explain(tail)
@@ -227,5 +227,5 @@ export function explain(tail, signal) {
   if (t.includes('address already in use')) return '端口被占用了，请在设置里换一个端口。'
   if (signal) return '模型被意外关掉了（可能是内存不够被系统结束，也可能是被别的程序关掉）。可以重新启动，反复出现就换一个小一点的模型。'
   if (!tail.trim()) return '推理引擎一启动就退出了，没有留下任何信息。Windows 上多半是缺少微软 VC++ 运行库，也可能被杀毒软件拦了。'
-  return '推理引擎退出了。可以重新启动；反复出现的话，在「高级设置 → 查看运行日志」里看看最后几行，或者换一个小一点的模型。'
+  return '推理引擎退出了。可以重新启动；反复出现的话，在「设置 → 查看运行日志」里看看最后几行，或者换一个小一点的模型。'
 }
