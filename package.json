@@ -1,7 +1,8 @@
 {
-  "name": "dsh-local-model",
+  "name": "dsh-hxm-bdmx",
   "version": "0.1.0",
   "description": "DeepSeek Harness 本地模型：按你的电脑配置推荐能跑的模型，一键下载、启动，并接入 DSH 当默认模型。Windows / macOS / Linux。",
+  "updateNotes": "第一个公开版本。",
   "type": "module",
   "main": "src/host.js",
   "exports": {

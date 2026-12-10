@@ -1,10 +1,10 @@
-// dsh-local-model host half: registers /local-model/* routes on the DSH web server and owns the model server.
+// dsh-hxm-bdmx host half: registers /local-model/* routes on the DSH web server and owns the model server.
 import { Desk } from './desk.js'
 import { json } from './http.js'
 import { ensureKey } from './link.js'
 import { route } from './routes.js'
 
-export const name = 'dsh-local-model'
+export const name = 'dsh-hxm-bdmx'
 const PREFIX = '/local-model'
 
 /** The web server does not authenticate plugin routes, so every request checks Host/Origin and login itself. */
@@ -43,6 +43,6 @@ export default {
         off?.()
         return desk.shutdown()
       }
-    }, 'dsh-local-model: /local-model routes and model server')
+    }, 'dsh-hxm-bdmx: /local-model routes and model server')
   },
 }
