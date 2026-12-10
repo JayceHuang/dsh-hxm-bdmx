@@ -2,16 +2,23 @@
 // The result is shown to the user. Only when they switch sharing on is it also sent, anonymously, to bdmx.ai:
 // the payload below is the whole of it, and the page shows it before anything is sent.
 import { randomUUID } from 'node:crypto'
+import { readFileSync } from 'node:fs'
 
 export const SHARE_URL = 'https://bdmx.ai/api/local-model/bench'
-export const BENCH_VERSION = 1
+export const BENCH_VERSION = 2
 
-/** The same text on every computer: about 1,000 tokens to read, then 200 tokens to write. */
-const PARAGRAPH = '本地模型指的是把人工智能模型的文件下载到自己的电脑上，由这台电脑自己完成全部计算。它不需要把你输入的内容发送到任何服务器，所以断开网络也能使用，对话内容也只留在本机。运行这样的模型主要看内存：模型文件有多大，大致就要占用多少内存，另外还要留出一部分给正在进行的对话。内存不够时，模型要么无法启动，要么运行得很慢。'
+// The same texts on every computer, taken from the author's own articles (catalog/bench-*.txt, frozen with the version).
+// Real prose, not one paragraph repeated: a repeated text makes some models read 4 to 6 times faster than real text.
+const text = name => readFileSync(new URL(`../catalog/${name}`, import.meta.url), 'utf8').trim()
+/** About 900 tokens to read, then 200 to write. */
+export const BENCH_PROMPT = `${text('bench-short.txt')}\n\n请把上面的内容改写成一篇 600 字左右的科普短文，直接写正文。`
+/** About 7,300 tokens: DSH sends a prompt this long before every conversation, so this is the wait people feel. */
+export const LONG_PROMPT = `${text('bench-long.txt')}\n\n用三句话概括上面的内容。`
 // The answer asked for is longer than MAX_TOKENS on purpose: every model then writes the same number of tokens, and a
 // model that would have stopped after two sentences does not get timed over a fraction of a second.
-export const BENCH_PROMPT = `${Array.from({ length: 12 }, (_, i) => `（${i + 1}）${PARAGRAPH}`).join('\n')}\n\n请把上面的内容改写成一篇 600 字左右的科普短文，直接写正文。`
 const MAX_TOKENS = 200
+/** Skip the long read when the short one says it would take longer than this (a slow CPU-only computer). */
+const LONG_LIMIT_SEC = 180
 
 const round1 = n => Math.round(n * 10) / 10
 
@@ -19,31 +26,59 @@ const round1 = n => Math.round(n * 10) / 10
  * Run the fixed task against the local server.
  * @returns {Promise<{promptTokens:number, promptPerSec:number, genTokens:number, genPerSec:number, charsPerSec:number}>}
  */
-export async function runBench({ port, apiKey, modelId, signal, fetchImpl = fetch }) {
+async function ask({ port, apiKey, modelId, signal, fetchImpl }, content, maxTokens) {
   const started = Date.now()
   const res = await fetchImpl(`http://127.0.0.1:${port}/v1/chat/completions`, {
     method: 'POST',
     headers: { 'content-type': 'application/json', authorization: `Bearer ${apiKey}` },
-    // cache_prompt off: a second run must read the text again, not reuse the first run's work.
-    body: JSON.stringify({ model: modelId, messages: [{ role: 'user', content: BENCH_PROMPT }], max_tokens: MAX_TOKENS, temperature: 0, stream: false, cache_prompt: false }),
+    // cache_prompt off: a second run must read the text again, not reuse the first run's work. Thinking off whatever
+    // the user chose, so every computer writes the same kind of answer.
+    body: JSON.stringify({ model: modelId, messages: [{ role: 'user', content }], max_tokens: maxTokens, temperature: 0, stream: false, cache_prompt: false, chat_template_kwargs: { enable_thinking: false } }),
     signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(10 * 60_000)]) : AbortSignal.timeout(10 * 60_000),
   })
   if (!res.ok) throw new Error(`测速没有成功（HTTP ${res.status}）`)
   const data = await res.json()
+  return { data, wallMs: Date.now() - started }
+}
+
+/**
+ * Run the fixed tasks against the local server: a short text to rewrite, then (when it will not take minutes) a long
+ * text to summarise, which times the wait before the first word.
+ * @returns {Promise<{promptTokens:number, promptPerSec:number, genTokens:number, genPerSec:number, charsPerSec:number, longPromptTokens:number, longPromptPerSec:number, longFirstTokenMs:number}>}
+ */
+export async function runBench({ port, apiKey, modelId, signal, fetchImpl = fetch }) {
+  const opts = { port, apiKey, modelId, signal, fetchImpl }
+  const { data, wallMs } = await ask(opts, BENCH_PROMPT, MAX_TOKENS)
   const text = String(data.choices?.[0]?.message?.content || '')
   const t = data.timings || {}
   const promptTokens = t.prompt_n ?? data.usage?.prompt_tokens ?? 0
   const genTokens = t.predicted_n ?? data.usage?.completion_tokens ?? 0
   // llama-server reports its own timings; without them only the total wall time is known.
-  const genMs = t.predicted_ms ?? (Date.now() - started)
+  const genMs = t.predicted_ms ?? wallMs
   if (!genTokens || !genMs) throw new Error('测速没有拿到结果')
-  return {
-    promptTokens,
-    promptPerSec: t.prompt_ms ? round1(promptTokens / (t.prompt_ms / 1000)) : 0,
-    genTokens,
+  const promptPerSec = t.prompt_ms ? round1(promptTokens / (t.prompt_ms / 1000)) : 0
+  const out = {
+    promptTokens, promptPerSec, genTokens,
     genPerSec: round1(genTokens / (genMs / 1000)),
     charsPerSec: round1(text.length / (genMs / 1000)),
+    longPromptTokens: 0, longPromptPerSec: 0, longFirstTokenMs: 0,
   }
+  // About 7,300 tokens at the short run's reading speed; long texts read slower still, so this errs on skipping.
+  if (promptPerSec > 0 && 7300 / promptPerSec <= LONG_LIMIT_SEC) {
+    try {
+      const long = await ask(opts, LONG_PROMPT, 8)
+      const lt = long.data.timings || {}
+      if (lt.prompt_n && lt.prompt_ms) {
+        out.longPromptTokens = lt.prompt_n
+        out.longPromptPerSec = round1(lt.prompt_n / (lt.prompt_ms / 1000))
+        out.longFirstTokenMs = Math.round(lt.prompt_ms)
+      }
+    } catch (err) {
+      // Stopped or switched: give up the whole run. Anything else (a context too short, say): keep the short result.
+      if (signal?.aborted) throw err
+    }
+  }
+  return out
 }
 
 /** Why a start failed, as one of a few words: the error text itself may hold paths, so it is never shared. */
@@ -67,26 +102,47 @@ const label = (v, max = 80) => String(v ?? '').replace(/[^\P{C}]/gu, ' ').trim()
 const num = v => (Number.isFinite(v) && v >= 0 ? v : 0)
 
 /** The computer, as it is shared: chip and graphics names, sizes in whole GB. Nothing that names its owner. */
-export function computerInfo(hw) {
+export function computerInfo(hw, battery = null) {
   return {
     os: label(hw.os, 20), arch: label(hw.arch, 20), cpu: label(hw.cpu),
     ramGB: Math.round(num(hw.ramBytes) / 1024 ** 3),
     gpuKind: label(hw.gpu.kind, 20), gpu: label(hw.gpu.name),
     vramGB: Math.round(num(hw.gpu.vramBytes) / 1024 ** 3),
+    // Apple: the same chip name comes with different GPU core counts and memory bandwidth.
+    gpuCores: Math.round(num(hw.gpu.cores)),
+    // A laptop on battery runs slower; without this its numbers look like a weaker computer.
+    onBattery: typeof battery === 'boolean' ? battery : null,
   }
 }
 
-export function sharePayload({ installId, pluginVersion, hw, model, sha, fit, build, bench, failure }) {
+/** Where the model ran: all on the graphics side, partly spilled into system memory (much slower), or CPU only. */
+export function offloadOf(hw, fit) {
+  if (hw.gpu.kind === 'apple') return 'full'
+  if (hw.gpu.kind !== 'nvidia') return 'cpu'
+  return fit.level === 'slow' ? 'partial' : 'full'
+}
+
+export function sharePayload({ installId, pluginVersion, hw, battery, model, sha, fit, build, bench, failure }) {
   return {
     v: BENCH_VERSION,
     installId: label(installId, 40),
     plugin: label(pluginVersion, 20),
     engineBuild: num(build),
-    computer: computerInfo(hw),
-    // sha256: the weights that were actually measured, recorded at measuring time.
-    model: { id: label(model.id, 64), quant: label(model.quant, 20), sha256: /^[0-9a-f]{64}$/.test(sha || '') ? sha : model.files[0].sha256, context: num(fit.context), fit: label(fit.level, 10) },
+    backend: label(hw.backend, 10),
+    computer: computerInfo(hw, battery),
+    // sha256: the weights that were actually measured, recorded at measuring time. repo and file let the website match
+    // the model to its own list.
+    model: {
+      id: label(model.id, 64), repo: label(model.repo, 100), file: label(String(model.files[0].path).split('/').pop(), 120),
+      quant: label(model.quant, 20), sha256: /^[0-9a-f]{64}$/.test(sha || '') ? sha : model.files[0].sha256,
+      context: num(fit.context), fit: label(fit.level, 10), offload: offloadOf(hw, fit),
+    },
     result: bench
-      ? { ok: true, loadMs: num(bench.loadMs), promptTokens: num(bench.promptTokens), promptPerSec: num(bench.promptPerSec), genTokens: num(bench.genTokens), genPerSec: num(bench.genPerSec), charsPerSec: num(bench.charsPerSec) }
+      ? {
+          ok: true, loadMs: num(bench.loadMs), promptTokens: num(bench.promptTokens), promptPerSec: num(bench.promptPerSec), genTokens: num(bench.genTokens), genPerSec: num(bench.genPerSec), charsPerSec: num(bench.charsPerSec),
+          longPromptTokens: num(bench.longPromptTokens), longPromptPerSec: num(bench.longPromptPerSec), longFirstTokenMs: num(bench.longFirstTokenMs),
+          rssMB: num(bench.rssMB), vramUsedMB: num(bench.vramUsedMB),
+        }
       : { ok: false, failure: FAILURE_KINDS.includes(failure.kind) ? failure.kind : 'other' },
   }
 }

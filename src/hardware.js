@@ -35,6 +35,52 @@ async function macChip() {
   return r.code === 0 ? r.stdout.trim() : cpus()[0]?.model || 'Mac'
 }
 
+/** Apple GPU cores: same chip name, different memory bandwidth (an M3 Max has 30 or 40 cores). 0 when unknown. */
+async function appleGpuCores() {
+  const r = await runCapture('ioreg', ['-rc', 'AGXAccelerator', '-d1'], { timeout: 5000 })
+  const m = /"gpu-core-count"\s*=\s*(\d+)/.exec(r.stdout || '')
+  return m ? Number(m[1]) : 0
+}
+
+/** Whether a laptop is running on battery (it then slows down): true, false, or null when unknown or no battery. */
+export async function onBattery() {
+  if (isMac) {
+    const r = await runCapture('pmset', ['-g', 'batt'], { timeout: 5000 })
+    return r.code !== 0 ? null : r.stdout.includes("'Battery Power'") ? true : r.stdout.includes("'AC Power'") ? false : null
+  }
+  if (isWin) {
+    // BatteryStatus 1 means discharging; no battery at all prints nothing.
+    const r = await runCapture('powershell', ['-NoProfile', '-Command', '(Get-CimInstance Win32_Battery | Select-Object -First 1 -ExpandProperty BatteryStatus)'], { timeout: 15_000 })
+    const v = r.code === 0 ? r.stdout.trim() : ''
+    return v === '' ? null : v === '1'
+  }
+  return null
+}
+
+/**
+ * Memory a running model really uses, in MB: the server process's resident memory, and on NVIDIA the card's used
+ * memory (the whole card, including the desktop's share). 0 when it cannot be read.
+ */
+export async function memoryInUse(pid) {
+  let rssMB = 0
+  if (isWin) {
+    const r = await runCapture('powershell', ['-NoProfile', '-Command', `(Get-Process -Id ${Number(pid)}).WorkingSet64`], { timeout: 15_000 })
+    rssMB = Math.round(Number(r.stdout.trim()) / 1024 ** 2) || 0
+  } else {
+    const r = await runCapture('ps', ['-o', 'rss=', '-p', String(Number(pid))], { timeout: 5000 })
+    rssMB = Math.round(Number(r.stdout.trim()) / 1024) || 0
+  }
+  let vramUsedMB = 0
+  if (!isMac) {
+    const sysRoot = process.env.SystemRoot || process.env.windir || 'C:\\Windows'
+    for (const cmd of isWin ? ['nvidia-smi', `${sysRoot}\\System32\\nvidia-smi.exe`] : ['nvidia-smi']) {
+      const r = await runCapture(cmd, ['--query-gpu=memory.used', '--format=csv,noheader,nounits'], { timeout: 10_000 })
+      if (r.code === 0) { vramUsedMB = Math.max(0, ...r.stdout.split(/\r?\n/).map(Number).filter(Number.isFinite)); break }
+    }
+  }
+  return { rssMB, vramUsedMB }
+}
+
 async function otherGpuName() {
   if (!isWin) return ''
   const r = await runCapture('powershell', ['-NoProfile', '-Command', '(Get-CimInstance Win32_VideoController | Select-Object -First 1 -ExpandProperty Name)'], { timeout: 15_000 })
@@ -52,7 +98,7 @@ export async function detectHardware({ refresh = false } = {}) {
   let value
   if (isMac && arch === 'arm64') {
     const chip = await macChip()
-    value = { os, arch, cpu: chip, ramBytes, gpu: { kind: 'apple', name: chip, vramBytes: 0 }, backend: 'metal' }
+    value = { os, arch, cpu: chip, ramBytes, gpu: { kind: 'apple', name: chip, vramBytes: 0, cores: await appleGpuCores() }, backend: 'metal' }
   } else {
     const cpu = cpus()[0]?.model?.trim() || ''
     const gpus = isMac ? [] : await nvidia()
