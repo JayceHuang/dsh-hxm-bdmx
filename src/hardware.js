@@ -1,6 +1,6 @@
 // Detect what this computer can offer a local model: total memory, GPU kind and its memory.
-// Apple Silicon shares one memory pool (unified); NVIDIA cards have their own VRAM; everything else runs on CPU
-// (the Vulkan build may still use an AMD/Intel GPU, but we cannot read its memory reliably, so we plan for CPU).
+// Apple Silicon shares one memory pool (unified); NVIDIA cards have their own VRAM, read from nvidia-smi; an AMD or
+// Intel card on Windows has its memory read from the driver's registry entry; everything else runs on CPU.
 import { cpus, platform, totalmem } from 'node:os'
 import { isMac, isWin, runCapture } from './paths.js'
 
@@ -94,10 +94,81 @@ export async function vramUsedMB() {
   return 0
 }
 
-async function otherGpuName() {
-  if (!isWin) return ''
-  const r = await runCapture('powershell', ['-NoProfile', '-Command', '(Get-CimInstance Win32_VideoController | Select-Object -First 1 -ExpandProperty Name)'], { timeout: 15_000 })
-  return r.code === 0 ? r.stdout.trim() : ''
+/** Parse `nvidia-smi --query-gpu=memory.total,power.draw,temperature.gpu`: watts and degrees of the card with the most memory. */
+export function parseGpuDraw(text) {
+  let best = null
+  for (const line of String(text).split(/\r?\n/)) {
+    // A laptop card or an old driver may answer "[N/A]" or "[Not Supported]" for one field: that reads as 0 (unknown).
+    const m = /^\s*(\d+)\s*,\s*([^,]+?)\s*,\s*([^,]+?)\s*$/.exec(line)
+    if (m && (!best || Number(m[1]) > best.total)) best = { total: Number(m[1]), powerW: Number(m[2]) || 0, tempC: Number(m[3]) || 0 }
+  }
+  return best ? { powerW: Math.round(best.powerW), tempC: Math.round(best.tempC) } : { powerW: 0, tempC: 0 }
+}
+
+/**
+ * What the NVIDIA card draws right now, in watts, and its temperature. Read while a model writes, it says what a
+ * token costs in electricity and whether the card was already hot. Zeros when unknown (no NVIDIA card, or a Mac:
+ * macOS gives no power reading without an administrator password).
+ */
+export async function gpuDraw() {
+  if (isMac) return { powerW: 0, tempC: 0 }
+  const sysRoot = process.env.SystemRoot || process.env.windir || 'C:\\Windows'
+  for (const cmd of isWin ? ['nvidia-smi', `${sysRoot}\\System32\\nvidia-smi.exe`] : ['nvidia-smi']) {
+    const r = await runCapture(cmd, ['--query-gpu=memory.total,power.draw,temperature.gpu', '--format=csv,noheader,nounits'], { timeout: 10_000 })
+    if (r.code === 0) return parseGpuDraw(r.stdout)
+  }
+  return { powerW: 0, tempC: 0 }
+}
+
+/** Display adapters that are software, not a graphics card: remote-desktop and virtual-screen drivers, the fallback driver. */
+const VIRTUAL = /parsec|virtual|basic (display|render)|remote|mirror|indirect|idd|displaylink|citrix|vmware|hyper-v|qxl|teamviewer|todesk|sunlogin|oray|spacedesk|anydesk|gameviewer|rdp/i
+/** Below this a card is an integrated one sharing system memory: planned as CPU, as before. */
+const MIN_CARD_BYTES = 3 * 1024 ** 3
+/**
+ * Integrated graphics by name. Their registry size is the shared memory the BIOS hands them, often 4 GB or more, so
+ * size alone does not tell them from a card: AMD "Radeon(TM) Graphics", "Radeon 780M", "Vega 8"; every Intel adapter
+ * except the Arc cards with a model number (A770, B580, Pro A60).
+ */
+const INTEGRATED = /radeon(\(tm\))?\s+(graphics|vega|\d{3}m\b)|intel(?!.*\barc(\(tm\))?\s+(pro\s+)?[ab]\d{2,3})/i
+/** Whether an adapter (from pickAdapter) is a card with memory of its own that a model can be planned onto. */
+export const isCard = a => Boolean(a) && a.vramBytes >= MIN_CARD_BYTES && !INTEGRATED.test(a.name)
+
+/**
+ * Parse "name|bytes" lines (one per display adapter, bytes of its own memory, 0 when unknown) and pick the real
+ * adapter with the most memory. Null when every adapter is a virtual one, or there is none.
+ */
+export function pickAdapter(text) {
+  let best = null
+  for (const line of String(text).split(/\r?\n/)) {
+    const m = /^(.+?)\|(\d*)\s*$/.exec(line.trim())
+    if (!m || VIRTUAL.test(m[1])) continue
+    const a = { name: m[1].trim(), vramBytes: Number(m[2]) || 0 }
+    if (!best || a.vramBytes > best.vramBytes) best = a
+  }
+  return best
+}
+
+// Win32_VideoController lists the adapters that are present, but its AdapterRAM stops at 4 GB; the driver's registry
+// entry holds the real size (a number, or 8 bytes on some drivers). Entries of cards long removed stay in the
+// registry, so only names that are present count.
+const ADAPTERS_PS = [
+  "$mem = @{}",
+  "Get-ChildItem 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Class\\{4d36e968-e325-11ce-bfc1-08002be10318}' -ErrorAction SilentlyContinue | ForEach-Object {",
+  "  $p = Get-ItemProperty $_.PSPath -ErrorAction SilentlyContinue; $d = [string]$p.DriverDesc; $v = $p.'HardwareInformation.qwMemorySize'; $m = [uint64]0",
+  "  try { if ($v -is [byte[]]) { $m = [BitConverter]::ToUInt64($v, 0) } elseif ($v) { $m = [uint64]$v } } catch {}",
+  "  if ($d -and $m -gt [uint64]$mem[$d]) { $mem[$d] = $m }",
+  "}",
+  "Get-CimInstance Win32_VideoController | ForEach-Object { \"$($_.Name)|$([uint64]$mem[[string]$_.Name])\" }",
+].join('\n')
+
+/** The graphics card on a computer without NVIDIA: AMD and Intel cards run through Vulkan. Windows only for now. */
+async function otherGpu() {
+  if (!isWin) return null
+  const r = await runCapture('powershell', ['-NoProfile', '-Command', ADAPTERS_PS], { timeout: 20_000 })
+  if (r.code === 0 && r.stdout.trim()) return pickAdapter(r.stdout)
+  // The registry could not be read: names only, as before.
+  const names = await runCapture('powershell', ['-NoProfile', '-Command', '(Get-CimInstance Win32_VideoController | ForEach-Object { "$($_.Name)|" })'], { timeout: 15_000 })
+  return names.code === 0 ? pickAdapter(names.stdout) : null
 }
 
 /**
@@ -119,8 +190,10 @@ export async function detectHardware({ refresh = false } = {}) {
       const best = gpus.reduce((a, b) => (b.vramBytes > a.vramBytes ? b : a))
       value = { os, arch, cpu, ramBytes, gpu: { kind: 'nvidia', name: best.name, vramBytes: best.vramBytes }, backend: 'vulkan' }
     } else {
-      const name = await otherGpuName()
-      value = { os, arch, cpu, ramBytes, gpu: { kind: name ? 'other' : 'none', name, vramBytes: 0 }, backend: isMac ? 'cpu' : 'vulkan' }
+      // vramBytes above 0 means a card of its own that the Vulkan build can use; an integrated one stays on CPU.
+      const card = await otherGpu()
+      const vramBytes = isCard(card) ? card.vramBytes : 0
+      value = { os, arch, cpu, ramBytes, gpu: { kind: card ? 'other' : 'none', name: card?.name || '', vramBytes }, backend: isMac ? 'cpu' : 'vulkan' }
     }
   }
   cached = { at: Date.now(), value }

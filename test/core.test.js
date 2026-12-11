@@ -7,9 +7,9 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { loadCatalog } from '../src/library.js'
 import { adoptFile, ensureBlob, modelSources } from '../src/download.js'
-import { budgets, estimateBytes, fitModel, rankCatalog, systemReserve, vramShortage } from '../src/fit.js'
+import { budgets, estimateBytes, fitModel, hasCard, rankCatalog, systemReserve, vramShortage } from '../src/fit.js'
 import { offloadOf } from '../src/bench.js'
-import { parseNvidiaSmi, parseVramUsed } from '../src/hardware.js'
+import { isCard, parseNvidiaSmi, parseVramUsed, pickAdapter } from '../src/hardware.js'
 import { providerRoute } from '../src/link.js'
 import { assetFor, ASSETS } from '../src/runtime.js'
 import { explain, serverArgs } from '../src/server.js'
@@ -233,7 +233,7 @@ test('download resumes, verifies, falls back to the next source, and adopts loca
 })
 
 test('user download sources: tried first for Hugging Face-only models, validated before saving', async () => {
-  const { parseSources } = await import('../src/desk.js')
+  const { parseSources } = await import('../src/download.js')
   assert.deepEqual(parseSources([' https://mirror.example.com/hf/ ', '', 'https://mirror.example.com/hf']), ['https://mirror.example.com/hf'])
   assert.throws(() => parseSources(['ftp://x']), /https/)
   assert.throws(() => parseSources(['https://u:p@x.com']), /账号密码/)
@@ -305,4 +305,39 @@ test('uncensored builds get their own pick, and never take the main one', () => 
   assert.equal(rankCatalog(catalog, mac(8)).recommendedUncensored, 'qwen3.5-4b-unc')
   assert.equal(rankCatalog(catalog, mac(64), m => m.id !== 'qwen4-35b-a3b-q4-unc').recommendedUncensored, 'qwen4-35b-a3b-q3-unc', 'the disk rule applies to it too')
   assert.equal(rankCatalog(catalog.filter(m => !m.uncensored), mac(64)).recommendedUncensored, null)
+})
+
+test('an AMD or Intel card is found past virtual adapters and planned like a card; an integrated one stays on CPU', () => {
+  const G = 1024 ** 3
+  // A remote-desktop driver listed first used to be taken for the graphics card.
+  assert.deepEqual(pickAdapter('Parsec Virtual Display Adapter|0\r\nAMD Radeon RX 7900 XT|21458059264\r\nIntel(R) UHD Graphics 770|1073741824\r\n'), { name: 'AMD Radeon RX 7900 XT', vramBytes: 21458059264 })
+  assert.equal(pickAdapter('Parsec Virtual Display Adapter|\nMicrosoft Basic Display Adapter|0\n'), null, 'only software adapters: no card')
+  assert.deepEqual(pickAdapter('Intel(R) Iris(R) Xe Graphics|\n'), { name: 'Intel(R) Iris(R) Xe Graphics', vramBytes: 0 }, 'a name without a size still names the adapter')
+  assert.equal(pickAdapter(''), null)
+  // Integrated graphics report the shared memory the BIOS gives them, often past any size threshold: told by name.
+  for (const name of ['AMD Radeon RX 7900 XT', 'Radeon RX 580 Series', 'AMD Radeon RX 6600M', 'Intel(R) Arc(TM) A770 Graphics', 'Intel(R) Arc(TM) B580 Graphics']) assert.equal(isCard({ name, vramBytes: 8 * G }), true, name)
+  for (const name of ['AMD Radeon(TM) Graphics', 'AMD Radeon(TM) 780M Graphics', 'AMD Radeon(TM) Vega 8 Graphics', 'Intel(R) UHD Graphics 770', 'Intel(R) Iris(R) Xe Graphics', 'Intel(R) Arc(TM) Graphics']) assert.equal(isCard({ name, vramBytes: 8 * G }), false, name)
+  assert.equal(isCard({ name: 'AMD Radeon RX 550', vramBytes: 2 * G }), false, 'too small to plan a model onto')
+  assert.equal(isCard(null), false)
+
+  const amd = { ramBytes: 32 * G, gpu: { kind: 'other', name: 'AMD Radeon RX 7900 XT', vramBytes: 20 * G } }
+  const igpu = { ramBytes: 32 * G, gpu: { kind: 'other', name: 'Intel(R) UHD Graphics 770', vramBytes: 0 } }
+  assert.equal(hasCard(amd), true)
+  assert.equal(hasCard(igpu), false)
+  assert.equal(hasCard({ ramBytes: 16 * G, gpu: { kind: 'apple' } }), false, 'Apple memory is shared, not a card')
+  const same = { ramBytes: 32 * G, gpu: { kind: 'nvidia', name: 'x', vramBytes: 20 * G } }
+  assert.equal(budgets(amd).fast, budgets(same).fast, 'the same room as an NVIDIA card of that size')
+  assert.equal(budgets(igpu).fast, 0)
+  const m9 = catalog.find(m => m.id === 'qwen3.5-9b-q4')
+  assert.equal(fitModel(m9, amd).level, 'smooth')
+  assert.equal(offloadOf(amd, fitModel(m9, amd)), 'full')
+  assert.equal(offloadOf(igpu, fitModel(m9, igpu)), 'cpu')
+  // Larger than the card: split between card and memory, as on NVIDIA. The measured sparse rule stays NVIDIA-only.
+  const q4 = catalog.find(m => m.id === 'qwen4-35b-a3b-q4')
+  assert.equal(fitModel(q4, amd).split, true)
+  assert.equal(offloadOf(amd, fitModel(q4, amd)), 'partial')
+  const iq2 = catalog.find(m => m.id === 'qwen4-35b-a3b-iq2m')
+  const amd16 = { ramBytes: 32 * G, gpu: { kind: 'other', name: 'AMD Radeon RX 7800 XT', vramBytes: 16 * G } }
+  assert.equal(fitModel(iq2, amd16).level, 'slow', 'not measured on an AMD card')
+  assert.equal(fitModel(iq2, { ...amd16, gpu: { ...amd16.gpu, kind: 'nvidia' } }).level, 'ok')
 })

@@ -19,6 +19,39 @@ const EXAMPLES = [
 /** Chinese characters per token in the speed task's own text (1,942 characters read as about 1,050 tokens). */
 const READ_CHARS_PER_TOKEN = 1.85
 
+const RATINGS = [['good', '够用'], ['ok', '勉强'], ['bad', '不行']]
+const USES = [['write', '写作'], ['code', '编程'], ['translate', '翻译'], ['chat', '聊天问答'], ['office', '办公文档'], ['image', '看图'], ['other', '其他']]
+
+/**
+ * One question under the running model: is it good enough, and what for. Pressing an answer saves it at once; the
+ * uses can be added or changed after. Shared anonymously with the speed results unless that is switched off.
+ */
+function Feedback({ model, sharing, reload }) {
+  const fb = model.feedback
+  // One request at a time: a second press while the first is on its way would be built from the old answer.
+  const [busy, setBusy] = React.useState(false)
+  const send = async (rating, uses) => {
+    setBusy(true)
+    await attempt(() => post('feedback', { id: model.id, rating, uses }), fb ? '已更新' : '记下了，谢谢')
+    await reload()
+    setBusy(false)
+  }
+  const toggle = u => send(fb.rating, fb.uses.includes(u) ? fb.uses.filter(x => x !== u) : [...fb.uses, u])
+  return (
+    <div className="lm-row lm-wrap lm-feedback">
+      <span className="lm-small lm-muted">这个模型用下来怎么样？</span>
+      {RATINGS.map(([id, label]) => <Button key={id} small disabled={busy} kind={fb?.rating === id ? 'primary' : 'normal'} onClick={() => send(id, fb?.uses || [])}>{label}</Button>)}
+      {fb ? (
+        <>
+          <span className="lm-small lm-muted lm-full">主要拿它做什么？可以多选：</span>
+          {USES.map(([id, label]) => <Button key={id} small disabled={busy} kind={fb.uses.includes(id) ? 'primary' : 'ghost'} onClick={() => toggle(id)}>{label}</Button>)}
+        </>
+      ) : null}
+      <span className="lm-small lm-muted lm-full">{sharing ? '只记你点的按钮，和测速结果一样匿名分享，帮配置相同的人挑模型；可在设置里关闭分享。' : '分享已关闭，这个评价只存在这台电脑上。'}</span>
+    </div>
+  )
+}
+
 function Running({ state, reload, goChat }) {
   const { server, link, models, jobs } = state
   const [more, setMore] = React.useState(false)
@@ -47,6 +80,7 @@ function Running({ state, reload, goChat }) {
           启动时显卡的显存已经被别的程序占了约 {gb(state.vramShort.usedBytes)}，只剩约 {gb(state.vramShort.freeBytes)}，这个模型要用约 {gb(state.vramShort.plannedBytes)}。放不下的部分只能挤进内存，回答会慢很多。先关掉游戏、别的 AI 软件或占显存的程序，再点「停止」后重新启动。
         </Callout>
       ) : null}
+      {m ? <Feedback model={m} sharing={state.settings.shareBench !== false} reload={reload} /> : null}
       {more ? (
         <section className="lm-fold-body">
           {m?.bench && !state.vramShort ? (

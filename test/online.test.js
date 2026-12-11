@@ -194,7 +194,7 @@ test('speed is measured with the fixed task, and what would be shared holds noth
   }
 })
 
-test('results are sent only after the user switches sharing on', async () => {
+test('results are shared unless the switch is off, and switching off forgets the install number', async () => {
   const got = []
   const srv = createServer((req, res) => {
     let raw = ''
@@ -207,20 +207,18 @@ test('results are sent only after the user switches sharing on', async () => {
   // An environment variable must not be able to send results somewhere else.
   process.env.LOCAL_MODEL_SHARE_URL = 'http://127.0.0.1:9/elsewhere'
   const { Desk } = await import('../src/desk.js')
-  const { shareResults } = await import('../src/measure.js')
+  const { sharePreview, shareResults } = await import('../src/measure.js')
   try {
     const desk = new Desk({ get: () => null })
     desk.shareUrl = `http://127.0.0.1:${srv.address().port}/bench`
     const result = at => ({ promptTokens: 1500, promptPerSec: 750, genTokens: 200, genPerSec: 40, charsPerSec: 60, loadMs: 9000, context: 65536, sha: 'd'.repeat(64), build: 12000, at, shared: false })
     await desk.store.update({ onlineCatalog: false, bench: { 'qwen3.5-4b-q4': result(1) } })
-    await shareResults(desk)
-    assert.equal(got.length, 0, 'never asked: nothing leaves')
-    assert.equal((await desk.sharePreview()).length, 1, 'but the user can see what would be sent')
     await desk.updateSettings({ shareBench: false })
     await shareResults(desk)
-    assert.equal(got.length, 0, 'said no: nothing leaves')
+    assert.equal(got.length, 0, 'switched off: nothing leaves')
+    assert.equal((await sharePreview(desk)).length, 1, 'but the user can see what would be sent')
     for (const notYes of ['true', 'false', 1, {}]) await assert.rejects(desk.updateSettings({ shareBench: notYes }), /开或关/)
-    assert.equal(got.length, 0, 'only a plain yes counts')
+    assert.equal(got.length, 0, 'the switch takes a plain yes or no')
     await desk.updateSettings({ shareBench: true })
     await sleep(300)
     assert.equal(got.length, 1)
@@ -230,7 +228,7 @@ test('results are sent only after the user switches sharing on', async () => {
     assert.equal(got[0].engineBuild, 12000, 'and the engine they were measured with')
     await shareResults(desk)
     assert.equal(got.length, 1, 'each result is sent once')
-    assert.equal((await desk.sharePreview()).length, 0, 'nothing is waiting any more')
+    assert.equal((await sharePreview(desk)).length, 0, 'nothing is waiting any more')
     const st = await desk.state()
     assert.equal(st.settings.installId, undefined, 'the page never gets the install number or the key')
     assert.equal(st.settings.shareBench, true)
@@ -257,7 +255,7 @@ test('results are sent only after the user switches sharing on', async () => {
   }
 })
 
-test('after a speed test the pop-up uploads that one result, or never sends it', async () => {
+test('sharing is on until switched off, and a result refused in an older version is never sent', async () => {
   const got = []
   const srv = createServer((req, res) => {
     let raw = ''
@@ -265,44 +263,31 @@ test('after a speed test the pop-up uploads that one result, or never sends it',
     req.on('end', () => { got.push(JSON.parse(raw)); res.setHeader('content-type', 'application/json'); res.end(page ? '<!DOCTYPE html>' : '{"ok":true}') })
   })
   await new Promise(r => srv.listen(0, '127.0.0.1', r))
-  const dir = await mkdtemp(join(tmpdir(), 'lm-decide-'))
+  const dir = await mkdtemp(join(tmpdir(), 'lm-default-'))
   process.env.LOCAL_MODEL_HOME = dir
   const { Desk } = await import('../src/desk.js')
-  const { decideShare, sharePreview, shareResults } = await import('../src/measure.js')
+  const { sharePreview, shareResults } = await import('../src/measure.js')
   try {
     const desk = new Desk({ get: () => null })
     desk.shareUrl = `http://127.0.0.1:${srv.address().port}/bench`
-    const result = at => ({ promptTokens: 900, promptPerSec: 750, genTokens: 200, genPerSec: 40, charsPerSec: 60, loadMs: 9000, context: 65536, sha: 'd'.repeat(64), build: 12973, at, shared: false })
-    await desk.store.update({ onlineCatalog: false, bench: { 'qwen3.5-4b-q4': result(1), 'qwen3.5-9b-q4': result(2) } })
-    assert.equal((await sharePreview(desk, 'qwen3.5-4b-q4')).length, 1, 'the preview shows just that result')
-
-    // "上传": only this result goes, with a fresh random number, and sharing stays off for the rest.
-    assert.equal(await decideShare(desk, 'qwen3.5-4b-q4', true), true)
-    assert.equal(got.length, 1)
-    assert.equal(got[0].model.id, 'qwen3.5-4b-q4')
-    assert.match(got[0].installId, /^[0-9a-f-]{36}$/)
-    const s = await desk.store.read()
-    assert.equal(s.bench['qwen3.5-4b-q4'].shared, true)
-    assert.equal(s.shareBench, null, 'one yes is not a standing yes')
-    await shareResults(desk)
-    assert.equal(got.length, 1, 'the other result does not leave on its own')
-
-    // "不上传": never sent, not even after automatic sharing is switched on later.
-    assert.equal(await decideShare(desk, 'qwen3.5-9b-q4', false), true)
-    assert.equal((await desk.store.read()).bench['qwen3.5-9b-q4'].declined, true)
-    await desk.updateSettings({ shareBench: true })
-    await sleep(300)
-    assert.equal(got.length, 1, 'a no stays a no')
-
-    // A site that does not take it: reported as not sent, so the question comes back.
-    await desk.updateSettings({ shareBench: false })
-    await desk.store.update(cur => ({ bench: { ...cur.bench, 'qwen3.5-4b-q4': result(3) } }))
+    const result = (at, more = {}) => ({ promptTokens: 900, promptPerSec: 750, genTokens: 200, genPerSec: 40, charsPerSec: 60, loadMs: 9000, context: 65536, sha: 'd'.repeat(64), build: 12973, at, shared: false, ...more })
+    // 0.1.1 and older asked after every test: a "不上传" given there is kept.
+    await desk.store.update({ onlineCatalog: false, bench: { 'qwen3.5-4b-q4': result(1), 'qwen3.5-9b-q4': result(2, { declined: true }) } })
+    assert.equal((await desk.store.read()).shareBench, null, 'the switch was never touched')
+    // A site that does not take it: not marked as sent, so the next round tries again.
     page = true
-    assert.equal(await decideShare(desk, 'qwen3.5-4b-q4', true), false)
+    await shareResults(desk)
     page = false
     assert.equal((await desk.store.read()).bench['qwen3.5-4b-q4'].shared, false)
-    await assert.rejects(decideShare(desk, 'no-such-model', true), /没有这个模型/)
-    await assert.rejects(decideShare(desk, 'qwen3.5-4b-q4', true, 1), /重新测过/, 'an answer to an older result does not apply to a newer one')
+    await shareResults(desk)
+    assert.equal(got.length, 2)
+    assert.equal(got[1].model.id, 'qwen3.5-4b-q4')
+    assert.match(got[1].installId, /^[0-9a-f-]{36}$/, 'the random number is made with the first send')
+    const s = await desk.store.read()
+    assert.equal(s.bench['qwen3.5-4b-q4'].shared, true)
+    assert.equal(s.bench['qwen3.5-9b-q4'].shared, false, 'a no stays a no')
+    await shareResults(desk)
+    assert.equal(got.length, 2, 'each result is sent once')
   } finally {
     delete process.env.LOCAL_MODEL_HOME
     srv.close()

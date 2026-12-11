@@ -109,12 +109,10 @@
 .lm-steps .is-now .lm-step-no { background: var(--primary); border-color: var(--primary); color: var(--on-primary); }
 .lm-fold { align-self: flex-start; }
 .lm-stale { padding: 8px 12px; border-radius: var(--r-sm); color: var(--warn); background: color-mix(in srgb, var(--warn) 10%, transparent); }
-.lm-cols { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 24px; }
 .lm-list { margin: 2px 0 0; padding-left: 18px; font-size: 13px; color: var(--ink2); }
 .lm-list.lm-plain { list-style: none; padding-left: 0; font-size: 14px; }
 .lm-list a { color: var(--accent); }
 .lm-ok { color: var(--ok); }
-@media (max-width: 720px) { .lm-cols { grid-template-columns: 1fr; } }
 
 /* ---- figures. Categorical slots 1-3 of the validated palette (checked for colour-blind separation in both modes);
    status tones for the meters. Dark values are their own steps, switched by DSH's body[data-ds-dark-theme]. ---- */
@@ -285,11 +283,4 @@ body[data-ds-dark-theme] .lm-root { --st-good: #0aac23; --st-warn: #fbb315; --st
 @media (max-width: 720px) { .lm-pick-main, .lm-runbar { flex-wrap: wrap; } }
 .lm-update { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
 .lm-update > .lm-callout { align-self: stretch; }
-.lm-modal-back { position: fixed; inset: 0; z-index: 1000; display: flex; align-items: center; justify-content: center; padding: 24px; background: rgba(0, 0, 0, .38); }
-.lm-modal { width: min(620px, 100%); max-height: calc(100vh - 48px); overflow: auto; display: flex; flex-direction: column; gap: 12px; padding: 22px 24px; border-radius: 14px; background: var(--card); color: var(--ink); border: 1px solid var(--line); box-shadow: 0 18px 48px rgba(0, 0, 0, .22); }
-.lm-modal h3 { margin: 0; font-size: 16px; }
-.lm-result { width: 100%; border-collapse: collapse; font-size: 13px; }
-.lm-result th { width: 11em; padding: 6px 8px 6px 0; text-align: left; font-weight: 500; vertical-align: top; opacity: .7; }
-.lm-result td { padding: 6px 0; }
-.lm-result tr + tr { border-top: 1px solid var(--line); }
-.lm-modal-actions { justify-content: flex-end; }
+.lm-feedback { margin: 6px 0 2px; }

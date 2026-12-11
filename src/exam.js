@@ -5,6 +5,7 @@ import { randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { basename, join } from 'node:path'
 import { accepted, computerInfo } from './bench.js'
+import { noteEvent } from './events.js'
 import { artifactPage, extractCode, judge } from './exam-art.js'
 import { detectHardware } from './hardware.js'
 import { PLUGIN_DIR } from './paths.js'
@@ -164,6 +165,7 @@ export function startExam(desk) {
     if (desk.server.status().pid !== info.pid) throw new Error('体检中途模型被停止或切换了，请重新体检')
     const sha = (await desk.lib.manifest(m))[basename(m.files[0].path)]?.sha || m.files[0].sha256
     await desk.store.update(cur => ({ reports: { ...cur.reports, [m.id]: { ...report, reportId: randomUUID(), context: info.context, sha, build: RUNTIME_BUILD, speed: cur.bench?.[m.id] || null, uploadedAt: 0 } } }))
+    noteEvent(desk, 'exam', m.id) // counted, so the author can tell how many check-ups are run and how many are uploaded
     return '题目做完了，正在检查作品'
   })
 }
@@ -197,6 +199,7 @@ export async function uploadReport(desk, id, { url = desk.reportUrl || REPORT_UR
     ok = await accepted(res)
   } catch {}
   if (!ok) throw Object.assign(new Error('上传没有成功：连不上 bdmx.ai，或者网站那边还没有开通接收。报告还在这台电脑上，可以稍后再试。'), { status: 502 })
+  noteEvent(desk, 'exam_upload', id)
   await desk.store.update(cur => (cur.reports?.[id]?.reportId === payload.reportId ? { reports: { ...cur.reports, [id]: { ...cur.reports[id], uploadedAt: Date.now() } } } : {}))
 }
 

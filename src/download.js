@@ -201,3 +201,21 @@ export async function adoptFile(file, { blobsDir, sha256s, size, signal, onBytes
   await placeBlob(file, blobPath(blobsDir, digest))
   return digest
 }
+
+/** User-added download mirrors: http(s) base URLs only, no query or credentials, at most 3, trailing slash removed. */
+export function parseSources(list) {
+  const bad = msg => Object.assign(new Error(msg), { status: 400 })
+  if (!Array.isArray(list)) throw bad('下载源格式不对')
+  const out = []
+  for (const raw of list) {
+    const text = String(raw || '').trim()
+    if (!text) continue
+    let u
+    try { u = new URL(text) } catch { throw bad(`不是有效的网址：${text}`) }
+    if (u.protocol !== 'https:' && u.protocol !== 'http:') throw bad('下载源要以 https:// 或 http:// 开头')
+    if (u.username || u.password || u.search || u.hash) throw bad('下载源里不要带账号密码或问号后面的参数')
+    out.push(u.origin + u.pathname.replace(/\/+$/, ''))
+  }
+  if (out.length > 3) throw bad('最多填 3 个下载源')
+  return [...new Set(out)]
+}

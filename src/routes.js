@@ -4,9 +4,10 @@ import { mkdir, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { ARTIFACT_CSP } from './exam-art.js'
 import { artifactHtml, recordVerdict, reportPayload, startExam, uploadReport } from './exam.js'
+import { saveFeedback } from './feedback.js'
 import { json, readBody } from './http.js'
-import { checkUpdate } from './update.js'
-import { decideShare, sharePreview } from './measure.js'
+import { applyUpdate, checkUpdate } from './update.js'
+import { sharePreview } from './measure.js'
 import { isMac, isWin } from './paths.js'
 
 function openFolder(dir) {
@@ -26,7 +27,7 @@ export async function route(desk, req, res, path, query) {
         return json(res, 200, { log: text.slice(-20000) })
       }
       case 'update': return json(res, 200, await checkUpdate(desk, { force: Boolean(query.get('force')) }))
-      case 'share/preview': return json(res, 200, { payloads: await sharePreview(desk, query.get('id') || null) })
+      case 'share/preview': return json(res, 200, { payloads: await sharePreview(desk) })
       case 'exam/artifact': {
         // Model-written code: served as an isolated, offline page (see exam-art.js). The headers are the isolation.
         const html = await artifactHtml(desk, query.get('id'), query.get('task'))
@@ -54,12 +55,9 @@ export async function route(desk, req, res, path, query) {
     case 'exam/verdict': await recordVerdict(desk, body.id, body.task, body.seen); return json(res, 200, { ok: true })
     case 'exam/upload': await uploadReport(desk, body.id); return json(res, 200, { ok: true })
     case 'job/cancel': return json(res, 200, { ok: desk.jobs.cancel(body.id, { byUser: true }) })
-    case 'share/decide': {
-      if (typeof body.upload !== 'boolean' || typeof body.id !== 'string') return json(res, 400, { error: '要说清楚上传还是不上传' })
-      const ok = await decideShare(desk, body.id, body.upload, Number.isFinite(body.at) ? body.at : null)
-      return ok ? json(res, 200, { ok: true }) : json(res, 502, { error: '上传没有成功：连不上 bdmx.ai。结果还在这台电脑上，下次打开会再问你。' })
-    }
+    case 'feedback': await saveFeedback(desk, body); return json(res, 200, { ok: true })
     case 'settings': await desk.updateSettings(body); return json(res, 200, { ok: true })
+    case 'update/apply': return json(res, 200, await applyUpdate(desk))
     case 'open-folder': await mkdir(desk.paths.root, { recursive: true }); openFolder(desk.paths.root); return json(res, 200, { ok: true })
     default: return json(res, 404, { error: '接口不存在' })
   }

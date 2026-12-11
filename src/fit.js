@@ -19,6 +19,9 @@ export function estimateBytes(model, context) {
   return resident + kv + (model.fixedStateBytes || 0) + overhead
 }
 
+/** A graphics card with memory of its own that we know the size of: NVIDIA, or an AMD/Intel card (kind 'other'). */
+export const hasCard = hw => hw?.gpu?.kind === 'nvidia' || (hw?.gpu?.kind === 'other' && hw.gpu.vramBytes > 0)
+
 /**
  * Memory the model may use on this machine.
  * Apple Silicon: macOS lets the GPU wire about 2/3 of memory (3/4 above 36 GB), and the rest of the system still
@@ -31,8 +34,8 @@ export function budgets(hw) {
     const gpuLimit = ram * (ram > 36 * GiB ? 0.75 : 0.67)
     return { kind: 'apple', fast: Math.min(gpuLimit, ram - reserve), spill: 0 }
   }
-  if (hw.gpu.kind === 'nvidia') {
-    return { kind: 'nvidia', fast: Math.max(0, hw.gpu.vramBytes - 0.8 * GiB), spill: Math.max(0, ram - reserve - 2 * GiB) * 0.8 }
+  if (hasCard(hw)) {
+    return { kind: hw.gpu.kind === 'nvidia' ? 'nvidia' : 'card', fast: Math.max(0, hw.gpu.vramBytes - 0.8 * GiB), spill: Math.max(0, ram - reserve - 2 * GiB) * 0.8 }
   }
   return { kind: 'cpu', fast: 0, spill: Math.max(0, ram - reserve) }
 }
@@ -57,7 +60,7 @@ export function level(needBytes, b, sparse = false) {
     if (needBytes <= b.fast) return 'ok'
     if (sparse && b.kind === 'nvidia' && needBytes <= Math.min(b.fast + SPARSE_SPILL, b.fast + b.spill)) return 'ok'
   }
-  // NVIDIA: llama.cpp fits what it can on the card and keeps the rest in system memory. CPU only: all in memory.
+  // A card: llama.cpp fits what it can on it and keeps the rest in system memory. CPU only: all in memory.
   if (needBytes <= b.fast + b.spill) return 'slow'
   return 'no'
 }
@@ -75,8 +78,8 @@ export function fitModel(model, hw) {
   const whole = estimateBytes(model, floor) <= b.fast
   const context = contexts.find(c => level(estimateBytes(model, c), b, sparse) === best && (!whole || estimateBytes(model, c) <= b.fast)) ?? floor
   const need = estimateBytes(model, context)
-  // split: part of the model lives in system memory (NVIDIA only). llama.cpp must then place the layers itself.
-  const split = b.kind === 'nvidia' && best !== 'no' && need > b.fast
+  // split: part of the model lives in system memory (a card only). llama.cpp must then place the layers itself.
+  const split = b.fast > 0 && b.spill > 0 && best !== 'no' && need > b.fast
   const available = b.fast + (split ? b.spill : 0)
   const reason = best === 'no'
     ? `至少需要约 ${gb(estimateBytes(model, floor))}G，这台电脑最多能给模型约 ${gb(b.fast + b.spill)}G`

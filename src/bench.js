@@ -1,11 +1,13 @@
 // Measure how fast this computer runs a model, with one fixed task so numbers from different computers compare.
-// The result is shown to the user. Only when they switch sharing on is it also sent, anonymously, to bdmx.ai:
-// the payload below is the whole of it, and the page shows it before anything is sent.
+// The result is shown to the user and, unless they switched sharing off, sent anonymously to bdmx.ai: the payload
+// below is the whole of it, and Settings shows it as it is.
 import { randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
+import { hasCard } from './fit.js'
 
 export const SHARE_URL = 'https://bdmx.ai/api/local-model/bench'
-export const BENCH_VERSION = 2
+// 3: adds what the NVIDIA card drew while writing (gpuPowerW) and its temperature (gpuTempC).
+export const BENCH_VERSION = 3
 
 // The same texts on every computer, taken from the author's own articles (catalog/bench-*.txt, frozen with the version).
 // Real prose, not one paragraph repeated: a repeated text makes some models read 4 to 6 times faster than real text.
@@ -94,7 +96,7 @@ export function failureKind(message) {
 
 /**
  * Everything that would be sent for one model, and nothing else. No conversation, file name, path, user name or
- * account goes in; installId is a random number made when sharing is switched on.
+ * account goes in; installId is a random number made with the first result sent, forgotten when sharing goes off.
  */
 const FAILURE_KINDS = ['out_of_memory', 'missing_runtime', 'port', 'load_timeout', 'crashed', 'other']
 /** Names come from system commands: keep them short and printable, whatever the system returned. */
@@ -118,13 +120,14 @@ export function computerInfo(hw, battery = null) {
 /** Where the model ran: all on the graphics side, partly spilled into system memory (much slower), or CPU only. */
 export function offloadOf(hw, fit) {
   if (hw.gpu.kind === 'apple') return 'full'
-  if (hw.gpu.kind !== 'nvidia') return 'cpu'
+  if (!hasCard(hw)) return 'cpu'
   return fit.level === 'slow' || fit.split ? 'partial' : 'full'
 }
 
 export function sharePayload({ installId, pluginVersion, hw, battery, model, sha, fit, build, bench, failure }) {
   return {
-    v: BENCH_VERSION,
+    // A result measured before an update is sent as what it is: it has no power reading, and must not count as one that has.
+    v: bench?.v >= 2 && bench.v < BENCH_VERSION ? bench.v : BENCH_VERSION,
     installId: label(installId, 40),
     plugin: label(pluginVersion, 20),
     engineBuild: num(build),
@@ -142,6 +145,7 @@ export function sharePayload({ installId, pluginVersion, hw, battery, model, sha
           ok: true, loadMs: num(bench.loadMs), promptTokens: num(bench.promptTokens), promptPerSec: num(bench.promptPerSec), genTokens: num(bench.genTokens), genPerSec: num(bench.genPerSec), charsPerSec: num(bench.charsPerSec),
           longPromptTokens: num(bench.longPromptTokens), longPromptPerSec: num(bench.longPromptPerSec), longFirstTokenMs: num(bench.longFirstTokenMs),
           rssMB: num(bench.rssMB), vramUsedMB: num(bench.vramUsedMB),
+          gpuPowerW: num(bench.gpuPowerW), gpuTempC: num(bench.gpuTempC),
         }
       : { ok: false, failure: FAILURE_KINDS.includes(failure.kind) ? failure.kind : 'other' },
   }

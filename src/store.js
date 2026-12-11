@@ -25,9 +25,11 @@ export const DEFAULT_STATE = {
   failures: {},
   /** The latest check-up report of each model, by model id. */
   reports: {},
-  /** Share speed results anonymously: null until the user has been asked, then true or false. */
+  /** "How is this model for you?" answers, by model id ({ rating, uses, sha, at, shared }). */
+  feedback: {},
+  /** Share speed results anonymously: on unless false (null: the switch was never touched). */
   shareBench: null,
-  /** Random number that keeps one computer from being counted twice. Made when sharing is switched on. */
+  /** Random number that keeps one computer from being counted twice. Made with the first result sent; forgotten when sharing goes off. */
   installId: null,
   /** Look for a newer plugin version on npm, at most once a day (only the version number is read). */
   checkUpdates: true,

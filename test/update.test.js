@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { checkUpdate, compareVersions, CURRENT, fetchLatest } from '../src/update.js'
+import { eventFields, noteEvent } from '../src/events.js'
+import { applyUpdate, checkUpdate, compareVersions, CURRENT, fetchLatest } from '../src/update.js'
 
 test('compares plain versions; pre-releases and junk never count as newer', () => {
   assert.equal(compareVersions('0.2.0', '0.1.9'), 1)
@@ -94,4 +95,39 @@ test('the counting number changes every month and is not sent when checking is o
   const both = fakeDesk({})
   await Promise.all([checkUpdate(both, { now: 5, fetchLatestImpl: impl }), checkUpdate(both, { now: 5, fetchLatestImpl: impl })])
   assert.equal(seen.length, 4)
+})
+
+test('the update button asks DSH to install the newest version, and says so when it cannot', async () => {
+  const newer = async () => ({ current: CURRENT, latest: '99.0.0', notes: '' })
+  const calls = []
+  const manager = result => ({ updateBundle: async (name, version) => { calls.push([name, version]); return result } })
+  const desk = service => ({ ...fakeDesk({}), ctx: { get: name => (name === 'pluginManager' ? service : null) } })
+  assert.deepEqual(await applyUpdate(desk(manager({ from: CURRENT, to: '99.0.0', step: 'install', result: { changed: true, application: 'applied', stage: 'install', target: 'p' } })), { check: newer }), { from: CURRENT, to: '99.0.0', restart: false })
+  assert.deepEqual(calls[0], ['dsh-hxm-bdmx', '99.0.0'])
+  assert.equal((await applyUpdate(desk(manager({ step: 'install', result: { application: 'restart-required' } })), { check: newer })).restart, true)
+  await assert.rejects(applyUpdate(desk(manager({ step: 'check', result: { application: 'failed', error: { code: 'incompatible-version' } } })), { check: newer }), /没有成功（incompatible-version）/)
+  await assert.rejects(applyUpdate(desk(manager({ step: 'install', result: { application: 'failed', error: { code: 'x', diagnostic: 'pnpm exited 1' } } })), { check: newer }), /pnpm exited 1/)
+  await assert.rejects(applyUpdate(desk(null), { check: newer }), /不支持在这里更新/, 'an older DSH without the service: the manual steps')
+  await assert.rejects(applyUpdate(desk(manager({})), { check: async () => ({ current: CURRENT, latest: null }) }), /已经是最新/)
+  await assert.rejects(applyUpdate(desk(manager({})), { check: async () => ({ current: CURRENT, latest: null, failed: true }) }), /没连上/)
+})
+
+test('counts of download and start carry no more than the listed fields, and stop with the update switch', async () => {
+  const asked = []
+  const fetchImpl = async (url) => { asked.push(new URL(url)); return { ok: true } }
+  const on = { ...fakeDesk({}), events: true }
+  assert.equal(await noteEvent(on, 'start_failed', 'qwen3.5-4b-q4', 'out_of_memory', { url: 'https://e/', fetchImpl, now: Date.UTC(2026, 11, 12) }), true)
+  const q = Object.fromEntries(asked[0].searchParams)
+  assert.deepEqual(Object.keys(q).sort(), ['arch', 'backend', 'ev', 'gpu', 'id', 'kind', 'model', 'os', 'v'])
+  assert.equal(q.ev, 'start_failed')
+  assert.equal(q.kind, 'out_of_memory')
+  assert.equal(q.model, 'qwen3.5-4b-q4')
+  assert.equal(q.v, CURRENT)
+  assert.equal(q.id, on.store.value.pingId, 'the same monthly number as the update check')
+  assert.equal((await eventFields(on, 'start', 'm', 'out_of_memory')).kind, '', 'a kind only goes with a failure')
+  assert.equal(await noteEvent({ ...fakeDesk({ checkUpdates: false }), events: true }, 'start', 'm', '', { fetchImpl }), false)
+  assert.equal(await noteEvent(fakeDesk({}), 'start', 'm', '', { fetchImpl }), false, 'a Desk built outside DSH (tests, scripts) sends nothing')
+  assert.equal(await noteEvent({ ...fakeDesk({}), events: true, closing: true }, 'start', 'm', '', { fetchImpl }), false)
+  assert.equal(asked.length, 1)
+  assert.equal(await noteEvent(on, 'download', 'm', '', { fetchImpl: async () => { throw new Error('offline') } }), false, 'never throws')
 })

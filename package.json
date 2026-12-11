@@ -1,8 +1,8 @@
 {
   "name": "dsh-hxm-bdmx",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "DeepSeek Harness 本地模型：按你的电脑配置推荐能跑的模型，一键下载、启动，并接入 DSH 当默认模型。Windows / macOS / Linux。",
-  "updateNotes": "Windows 实测通过；显存被别的程序占用时会提醒；千问 4 的 2 位版在 16G 显存的 N 卡上改标为能跑。",
+  "updateNotes": "页面上可以一键更新；A 卡和 Intel 独立显卡会用上显卡；测速结果改为默认匿名分享，可在设置里关闭；运行中的模型下面可以点评价：够用、勉强、不行。",
   "type": "module",
   "main": "src/host.js",
   "exports": {

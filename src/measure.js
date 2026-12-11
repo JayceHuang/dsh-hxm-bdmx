@@ -1,10 +1,12 @@
-// Speed results for this computer: measure once per model, remember failures, and (only when the user switched
-// sharing on) send them. Kept apart from desk.js, which calls these with itself as `desk`.
+// Speed results for this computer: measure once per model, remember failures, and (unless the user switched
+// sharing off) send them. Kept apart from desk.js, which calls these with itself as `desk`.
 import { readFileSync } from 'node:fs'
 import { basename, join } from 'node:path'
 import { BENCH_VERSION, failureKind, newInstallId, runBench, share, sharePayload } from './bench.js'
+import { noteStartFailure } from './events.js'
+import { cancelFeedback, feedbackPreview } from './feedback.js'
 import { fitModel } from './fit.js'
-import { detectHardware, memoryInUse, onBattery } from './hardware.js'
+import { detectHardware, gpuDraw, memoryInUse, onBattery } from './hardware.js'
 import { PLUGIN_DIR } from './paths.js'
 import { RUNTIME_BUILD } from './runtime.js'
 
@@ -26,17 +28,35 @@ export async function measure(desk, m, info, fit) {
   const s = await desk.store.read()
   const sha = await weightsOf(desk, m)
   const have = s.bench?.[m.id]
-  if (have && have.sha === sha && have.build === RUNTIME_BUILD && have.v === BENCH_VERSION) return
+  // Already measured: only send what is still waiting (a result from a version that asked first and got no answer).
+  if (have && have.sha === sha && have.build === RUNTIME_BUILD && have.v === BENCH_VERSION) return void shareResults(desk)
   const abort = new AbortController()
   desk.benchRun = { pid: info.pid, modelId: m.id, abort }
   try {
-    const r = await runBench({ port: info.port, apiKey: s.apiKey, modelId: m.id, signal: abort.signal })
+    // An NVIDIA card is read once a second while the task runs; the highest reading is the one under load.
+    const draw = { powerW: 0, tempC: 0 }
+    let reading = false, done = false
+    const sample = async () => {
+      if (reading) return
+      reading = true
+      const d = await gpuDraw().catch(() => null)
+      reading = false
+      if (d && !done) { draw.powerW = Math.max(draw.powerW, d.powerW); draw.tempC = Math.max(draw.tempC, d.tempC) }
+    }
+    const sampler = (await detectHardware()).gpu.kind === 'nvidia' ? setInterval(sample, 1000) : null
+    let r
+    try {
+      r = await runBench({ port: info.port, apiKey: s.apiKey, modelId: m.id, signal: abort.signal })
+    } finally {
+      done = true
+      clearInterval(sampler)
+    }
     if (abort.signal.aborted || desk.server.status().pid !== info.pid) return
     // Read right after the run, while the weights and the conversation memory are in use.
     const [mem, battery] = await Promise.all([memoryInUse(info.pid), onBattery()])
     // Reading those can take seconds on Windows: the model may have been stopped or switched meanwhile.
     if (abort.signal.aborted || desk.server.status().pid !== info.pid) return
-    const entry = { ...r, ...mem, battery, loadMs: info.loadMs || 0, context: fit.context, sha, build: RUNTIME_BUILD, v: BENCH_VERSION, at: Date.now(), shared: false }
+    const entry = { ...r, ...mem, gpuPowerW: draw.powerW, gpuTempC: draw.tempC, battery, loadMs: info.loadMs || 0, context: fit.context, sha, build: RUNTIME_BUILD, v: BENCH_VERSION, at: Date.now(), shared: false }
     await desk.store.update(cur => ({ bench: { ...cur.bench, [m.id]: entry }, failures: without(cur.failures, m.id) }))
   } catch {
     return // no number is better than a wrong one: the next start tries again
@@ -55,21 +75,22 @@ export function cancelMeasure(desk) {
 /** A start that failed on its own (not cancelled): which kind, so "does not fit on this computer" can be counted. */
 export async function noteFailure(desk, m, err) {
   await desk.store.update(cur => ({ failures: { ...cur.failures, [m.id]: { kind: failureKind(err?.message), at: Date.now(), shared: false } } }))
+  noteStartFailure(desk, m.id, err)
   shareResults(desk)
 }
 
 /**
  * What is waiting to be sent, built from what was recorded at measuring time (weights, engine build). A result the
- * user said no to is never sent, not even after sharing is switched on later. `only` limits it to one model's result.
+ * user said no to is never sent, not even after sharing is switched on later.
  */
-async function pending(desk, only = null) {
+async function pending(desk) {
   const s = await desk.store.read()
   const hw = await detectHardware()
   const out = []
   const base = { installId: s.installId || '（上传时随机生成）', pluginVersion: PLUGIN_VERSION, hw }
   for (const [table, entries] of [['bench', s.bench || {}], ['failures', s.failures || {}]]) {
     for (const [id, entry] of Object.entries(entries)) {
-      if (entry.shared || entry.declined || (only && (table !== 'bench' || id !== only))) continue
+      if (entry.shared || entry.declined) continue
       const model = desk.lib.catalog.find(x => x.id === id)
       if (!model) continue
       const fit = fitModel(model, hw)
@@ -83,42 +104,23 @@ async function pending(desk, only = null) {
   return out
 }
 
-/** Exactly what would be sent next, for the page to show before the user decides. */
-export async function sharePreview(desk, only = null) {
-  return (await pending(desk, only)).map(p => p.payload)
+/** Exactly what would be sent next, for the page to show. */
+export async function sharePreview(desk) {
+  return [...(await pending(desk)), ...(await feedbackPreview(desk))].map(p => p.payload)
 }
 
-/**
- * The answer to the pop-up shown after a speed test: send this one result now, or never. Sending needs the random
- * install number, made here if sharing was never switched on; it is forgotten again when sharing is switched off.
- * @returns {Promise<boolean>} whether bdmx.ai took it (false leaves it waiting, so the question comes back)
- */
-export async function decideShare(desk, id, upload, at = null) {
-  const s = await desk.store.read()
-  if (!s.bench?.[id]) throw Object.assign(new Error('没有这个模型的测速结果'), { status: 404 })
-  // The answer belongs to the result the user saw: a newer test of the same model (another window) needs its own answer.
-  if (at !== null && s.bench[id].at !== at) throw Object.assign(new Error('这个模型刚刚重新测过，请看一眼新的结果再决定'), { status: 409 })
-  if (!upload) {
-    await desk.store.update(cur => (cur.bench?.[id] && (at === null || cur.bench[id].at === at) ? { bench: { ...cur.bench, [id]: { ...cur.bench[id], declined: true } } } : {}))
-    return true
-  }
-  if (!s.installId) await desk.store.update({ installId: newInstallId() })
-  const [item] = await pending(desk, id)
-  if (!item) return true
-  const ok = await share(item.payload, { url: desk.shareUrl })
-  if (ok) await desk.store.update(cur => (cur.bench?.[id]?.at === item.at ? { bench: { ...cur.bench, [id]: { ...cur.bench[id], shared: true } } } : {}))
-  return ok
-}
-
-const allowed = async desk => !desk.closing && (await desk.store.read()).shareBench === true
+/** Sharing is on unless it was switched off in Settings (null: never touched). */
+const allowed = async desk => !desk.closing && (await desk.store.read()).shareBench !== false
 
 /**
- * Send what has not been sent yet, one at a time, in one queue (so nothing is sent twice). Consent is checked again
+ * Send what has not been sent yet, one at a time, in one queue (so nothing is sent twice). The switch is read again
  * before every single send, and a result is marked as sent only if it is still the one that was sent.
  */
 export function shareResults(desk) {
   desk.shareQueue = (desk.shareQueue || Promise.resolve()).then(async () => {
     if (!(await allowed(desk))) return
+    // The random number is made with the first result that goes out; never after the switch went off meanwhile.
+    await desk.store.update(cur => (cur.installId || cur.shareBench === false ? {} : { installId: newInstallId() }))
     for (const item of await pending(desk)) {
       if (!(await allowed(desk))) return
       desk.shareAbort = new AbortController()
@@ -137,11 +139,12 @@ export function shareResults(desk) {
 /** Stop a send that is on its way (sharing switched off, or DSH closing). */
 export function cancelSharing(desk) {
   desk.shareAbort?.abort()
+  cancelFeedback(desk)
 }
 
 /**
- * Sharing switched on or off. On: a fresh random install number, then send what is waiting. Off: stop at once and
- * forget the number, so what is shared after a later "yes" cannot be tied to what was shared before.
+ * Sharing switched on or off in Settings. On: a fresh random install number, then send what is waiting. Off: stop at
+ * once and forget the number, so what is shared after switching it back on cannot be tied to what was shared before.
  */
 export async function setSharing(desk, on) {
   if (on) {

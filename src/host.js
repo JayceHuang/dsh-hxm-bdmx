@@ -18,7 +18,7 @@ export default {
   inject: ['webServer', 'connection'],
   apply(ctx) {
     ensureKey()
-    const desk = new Desk(ctx)
+    const desk = new Desk(ctx, { events: true })
     ctx.effect(() => {
       const off = ctx.webServer.register({
         kind: 'prefix',

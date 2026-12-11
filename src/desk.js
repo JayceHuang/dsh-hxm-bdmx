@@ -5,13 +5,16 @@ import { randomBytes } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { stat, statfs } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
-import { fitModel, rankCatalog, vramShortage } from './fit.js'
+import { parseSources } from './download.js'
+import { noteEvent, noteStartFailure } from './events.js'
+import { shareFeedback } from './feedback.js'
+import { fitModel, hasCard, rankCatalog, vramShortage } from './fit.js'
 import { detectHardware, vramUsedMB } from './hardware.js'
 import { Jobs, isRunningJob } from './jobs.js'
 import { findIn, Library, loadFamilies } from './library.js'
 import { locateModel, scanExisting } from './existing.js'
 import { linkStatus, providerRoute, registerModel, unregisterModel } from './link.js'
-import { cancelMeasure, cancelSharing, measure, noteFailure, setSharing, sharePreview } from './measure.js'
+import { cancelMeasure, cancelSharing, measure, noteFailure, setSharing } from './measure.js'
 import { dataRoot, layout } from './paths.js'
 import { mergeCatalog, RemoteCatalog } from './remote.js'
 import { installedServer, installRuntime, RUNTIME_BUILD, systemSupport } from './runtime.js'
@@ -25,27 +28,10 @@ const badRequest = msg => Object.assign(new Error(msg), { status: 400 })
 const DISK_MARGIN = 2 * 1024 ** 3
 const sleep = ms => new Promise(r => setTimeout(r, ms))
 
-/** User-added download mirrors: http(s) base URLs only, no query or credentials, at most 3, trailing slash removed. */
-export function parseSources(list) {
-  const bad = msg => Object.assign(new Error(msg), { status: 400 })
-  if (!Array.isArray(list)) throw bad('下载源格式不对')
-  const out = []
-  for (const raw of list) {
-    const text = String(raw || '').trim()
-    if (!text) continue
-    let u
-    try { u = new URL(text) } catch { throw bad(`不是有效的网址：${text}`) }
-    if (u.protocol !== 'https:' && u.protocol !== 'http:') throw bad('下载源要以 https:// 或 http:// 开头')
-    if (u.username || u.password || u.search || u.hash) throw bad('下载源里不要带账号密码或问号后面的参数')
-    out.push(u.origin + u.pathname.replace(/\/+$/, ''))
-  }
-  if (out.length > 3) throw bad('最多填 3 个下载源')
-  return [...new Set(out)]
-}
-
 export class Desk {
-  constructor(ctx) {
+  constructor(ctx, { events = false } = {}) {
     this.ctx = ctx
+    this.events = events // whether the anonymous counts (events.js) are sent: on in DSH, off for anything else
     /** When this host half was loaded: the page compares it with its own build time to spot a stale host. */
     this.startedAt = Date.now()
     this.paths = layout(dataRoot())
@@ -186,11 +172,12 @@ export class Desk {
         found: found ? { label: found.label } : null,
         needsUpdate: this.needsUpdate(r), retired: Boolean(r.retired),
         bench: settings.bench?.[r.id] || null, report: settings.reports?.[r.id] || null,
+        feedback: settings.feedback?.[r.id] ? { rating: settings.feedback[r.id].rating, uses: settings.feedback[r.id].uses } : null,
       })
     }
     return {
       hardware: hw, support, models,
-      settings: { ...settings, apiKey: undefined, installId: undefined, bench: undefined, failures: undefined, reports: undefined }, // the key stays on the host
+      settings: { ...settings, apiKey: undefined, installId: undefined, bench: undefined, failures: undefined, reports: undefined, feedback: undefined }, // the key stays on the host
       catalog: { online: settings.onlineCatalog !== false, issuedAt: settings.onlineCatalog !== false ? this.remote.payload?.issuedAt || null : null },
       links: settings.onlineCatalog !== false ? this.remote.payload?.links || [] : [],
       families: { ...loadFamilies(), ...(settings.onlineCatalog !== false ? this.remote.payload?.families : null) },
@@ -265,6 +252,7 @@ export class Desk {
         await this.prepareEngine(job, signal)
         await this.lib.download(m, job, signal, { ownSources: (await this.store.read()).ownSources })
         this.staleCatalog() // if the list dropped this model meanwhile, the next read keeps it as an installed one
+        noteEvent(this, 'download', m.id)
       } catch (err) {
         // Cancelled by the user: forget it. Stopped because DSH is closing, or failed: keep it for the next start.
         if (job.userCancelled) await this.clearPending(id)
@@ -361,9 +349,9 @@ export class Desk {
       let settings = await this.store.read()
       if (!settings.apiKey) settings = await this.store.update({ apiKey: randomBytes(24).toString('hex') })
       const makeDefault = opts.makeDefault ?? settings.makeDefault
-      const gpuLayers = hw.gpu.kind === 'none' || hw.gpu.kind === 'other' ? 'none' : fit.level === 'slow' || fit.split ? 'auto' : 'all'
+      const gpuLayers = hw.gpu.kind !== 'apple' && !hasCard(hw) ? 'none' : fit.level === 'slow' || fit.split ? 'auto' : 'all'
       // The port in settings is a preference: when another program holds it, the server takes the next free one.
-      const args = port => serverArgs({ modelPath: this.lib.fileDest(m, m.files[0]), alias: m.id, port, context: fit.context, gpuLayers, thinking: settings.thinking, apiKey: settings.apiKey })
+      const args = layers => port => serverArgs({ modelPath: this.lib.fileDest(m, m.files[0]), alias: m.id, port, context: fit.context, gpuLayers: layers, thinking: settings.thinking, apiKey: settings.apiKey })
       // Our route stays in DSH while the model loads (after a DSH restart, or when switching models): a message sent
       // meanwhile fails on this computer instead of silently going to a cloud model.
       cancelMeasure(this) // a speed run on the model being replaced gives the server back first
@@ -372,7 +360,16 @@ export class Desk {
         this.vramShort = null
         if (hw.gpu.kind === 'nvidia') await this.server.stop()
         const short = hw.gpu.kind === 'nvidia' ? vramShortage(fit, hw, (await vramUsedMB()) * 1024 * 1024) : null
-        const info = await this.server.start({ exe, args, port: settings.port, modelId: m.id, context: fit.context, signal, onStatus: s => { job.message = s } })
+        const start = layers => this.server.start({ exe, args: args(layers), port: settings.port, modelId: m.id, context: fit.context, signal, onStatus: s => { job.message = s } })
+        // An AMD or Intel card whose driver cannot run the Vulkan build: the CPU still can, as it did before 0.1.2.
+        let onCard = true
+        const info = await start(gpuLayers).catch(async (err) => {
+          if (hw.gpu.kind !== 'other' || gpuLayers === 'none' || signal.aborted || this.closing) throw err
+          onCard = false
+          noteStartFailure(this, m.id, err)
+          await this.server.stop()
+          return start('none')
+        })
         if (signal.aborted) throw new Error('已取消')
         job.message = '正在接入 DSH'
         job.linking = true
@@ -383,9 +380,11 @@ export class Desk {
         if (linked.isDefault && linked.previousDefault) await this.store.update({ previousDefault: linked.previousDefault })
         if (signal.aborted || this.closing) throw new Error('已取消')
         await this.store.update({ active: { id: m.id } })
+        noteEvent(this, 'start', m.id)
+        shareFeedback(this) // an answer that could not be sent earlier goes out now
         if (short) this.vramShort = { ...short, pid: info.pid }
-        // Measure this computer's speed once per model, once it is usable. Not on a crowded card: that run is far slower.
-        else measure(this, m, info, fit).catch(() => {})
+        // Measure the speed once per model. Not on a crowded card or after falling back to the CPU: far slower.
+        else if (onCard) measure(this, m, info, fit).catch(() => {})
         return linked.defaultError || `${m.name} 已启动，DSH 里可以用了`
       } catch (err) {
         // Never leave a server holding memory that DSH cannot reach.
@@ -393,7 +392,6 @@ export class Desk {
         await this.releaseLink()
         throw err
       }
-
     })
   }
 
@@ -449,10 +447,6 @@ export class Desk {
   }
 
   /** On DSH start: bring the last model back, or clean up a stale link if that is no longer possible. */
-  sharePreview() {
-    return sharePreview(this)
-  }
-
   async resume() {
     const { active, pending } = await this.store.read()
     await this.syncCatalog(await this.store.read())

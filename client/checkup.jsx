@@ -19,8 +19,8 @@ export function checkItems(state) {
   const items = [
     { name: '系统', level: supported ? 'smooth' : 'no', value: `${OS_NAME[hw.os] || hw.os} · ${hw.arch === 'arm64' ? 'ARM 64 位' : hw.arch === 'x64' ? '64 位' : hw.arch}`, note: supported ? '支持' : '暂不支持' },
     gpu.kind === 'apple' ? { name: '芯片', level: 'smooth', value: gpu.name, note: '苹果芯片，内存和显存共用' }
-      : gpu.kind === 'nvidia' ? { name: '显卡', level: 'smooth', value: `${gpu.name} · 显存 ${gb(gpu.vramBytes)}`, note: '模型优先放进显存' }
-        : gpu.kind === 'other' ? { name: '显卡', level: 'slow', value: gpu.name, note: '读不到它的显存，按只用 CPU 估算' }
+      : gpu.kind === 'nvidia' || gpu.vramBytes > 0 ? { name: '显卡', level: 'smooth', value: `${gpu.name} · 显存 ${gb(gpu.vramBytes)}`, note: '模型优先放进显存' }
+        : gpu.kind === 'other' ? { name: '显卡', level: 'slow', value: gpu.name, note: '集成显卡或读不到显存，按只用 CPU 估算' }
           : { name: '显卡', level: 'slow', value: '没有检测到独立显卡', note: `用 CPU 跑${hw.cpu ? `（${hw.cpu}）` : ''}，会慢一些` },
     { name: '内存', level: !best ? 'no' : best.fit.level === 'smooth' ? 'smooth' : best.fit.level, value: `${gb(hw.ramBytes)}${budget ? `，最多能给模型 ${gb(budget)}` : ''}`,
       note: !best || best.fit.level === 'no' ? '列表里的模型都放不下' : best.fit.level === 'smooth' ? '够用' : best.fit.level === 'ok' ? '能用，比较紧' : '能跑，但要等' },
@@ -54,7 +54,7 @@ export function SystemCheck({ state, focus, onRecheck }) {
   const [checking, setChecking] = React.useState(false)
   const hw = state.hardware
   const supported = state.support?.ok !== false
-  const noGpu = hw.gpu.kind === 'none' || hw.gpu.kind === 'other'
+  const noGpu = hw.gpu.kind === 'none' || (hw.gpu.kind === 'other' && !hw.gpu.vramBytes)
   const sum = summary(state)
   const recheck = async () => {
     setChecking(true)
@@ -62,7 +62,7 @@ export function SystemCheck({ state, focus, onRecheck }) {
     setChecking(false)
     setRound(n => n + 1)
   }
-  const machine = [hw.gpu.kind === 'apple' || hw.gpu.kind === 'nvidia' ? hw.gpu.name : hw.cpu || '电脑', `内存 ${gb(hw.ramBytes)}`, state.freeBytes === null || state.freeBytes === undefined ? '' : `硬盘剩余 ${gb(state.freeBytes)}`].filter(Boolean).join(' · ')
+  const machine = [hw.gpu.kind === 'apple' || hw.gpu.kind === 'nvidia' || hw.gpu.vramBytes > 0 ? hw.gpu.name : hw.cpu || '电脑', `内存 ${gb(hw.ramBytes)}`, state.freeBytes === null || state.freeBytes === undefined ? '' : `硬盘剩余 ${gb(state.freeBytes)}`].filter(Boolean).join(' · ')
   return (
     <section className={`lm-computer is-${sum.level}`}>
       <div className="lm-computer-line">

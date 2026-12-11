@@ -3,7 +3,8 @@ const BASE = 'local-model/'
 
 async function handle(res) {
   const data = await res.json().catch(() => ({}))
-  if (!res.ok) throw new Error(data.error || `请求失败（${res.status}）`)
+  // status: so a caller can tell an answer that says no from a reply that never came.
+  if (!res.ok) throw Object.assign(new Error(data.error || `请求失败（${res.status}）`), { status: res.status })
   return data
 }
 
