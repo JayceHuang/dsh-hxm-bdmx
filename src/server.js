@@ -85,7 +85,8 @@ export function serverArgs({ modelPath, alias, port, context, gpuLayers, thinkin
   // this doubled prompt speed (680 -> 1520 tok/s) and left 11 GB more RAM free; generation speed did not change.
   if (gpuLayers === 'auto') args.push('--load-mode', 'none')
   if (gpuLayers === 'none') args.push('-ngl', '0')
-  if (!thinking) args.push('--chat-template-kwargs', '{"enable_thinking":false}')
+  // b12973 warns that enable_thinking through --chat-template-kwargs is deprecated; --reasoning is its replacement.
+  if (!thinking) args.push('--reasoning', 'off')
   return args
 }
 

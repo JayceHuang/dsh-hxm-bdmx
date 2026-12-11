@@ -5,8 +5,8 @@ import { randomBytes } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { stat, statfs } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
-import { fitModel, rankCatalog } from './fit.js'
-import { detectHardware } from './hardware.js'
+import { fitModel, rankCatalog, vramShortage } from './fit.js'
+import { detectHardware, vramUsedMB } from './hardware.js'
 import { Jobs, isRunningJob } from './jobs.js'
 import { findIn, Library, loadFamilies } from './library.js'
 import { locateModel, scanExisting } from './existing.js'
@@ -201,6 +201,8 @@ export class Desk {
       ideal: support.ok ? ranked.ideal : null,
       runtime: { build: RUNTIME_BUILD, installed: Boolean(await installedServer(this.paths.runtime)) },
       server: this.server.status(),
+      // Set when the card was crowded at start, for as long as that same server process runs.
+      vramShort: this.vramShort && this.vramShort.pid === this.server.status().pid ? { ...this.vramShort, pid: undefined } : null,
       link: linkStatus(this.ctx),
       jobs: this.jobs.list(),
       freeBytes,
@@ -359,13 +361,17 @@ export class Desk {
       let settings = await this.store.read()
       if (!settings.apiKey) settings = await this.store.update({ apiKey: randomBytes(24).toString('hex') })
       const makeDefault = opts.makeDefault ?? settings.makeDefault
-      const gpuLayers = hw.gpu.kind === 'none' || hw.gpu.kind === 'other' ? 'none' : fit.level === 'slow' ? 'auto' : 'all'
+      const gpuLayers = hw.gpu.kind === 'none' || hw.gpu.kind === 'other' ? 'none' : fit.level === 'slow' || fit.split ? 'auto' : 'all'
       // The port in settings is a preference: when another program holds it, the server takes the next free one.
       const args = port => serverArgs({ modelPath: this.lib.fileDest(m, m.files[0]), alias: m.id, port, context: fit.context, gpuLayers, thinking: settings.thinking, apiKey: settings.apiKey })
       // Our route stays in DSH while the model loads (after a DSH restart, or when switching models): a message sent
       // meanwhile fails on this computer instead of silently going to a cloud model.
       cancelMeasure(this) // a speed run on the model being replaced gives the server back first
       try {
+        // What other programs hold on the card, read before ours loads and after the model being replaced is gone.
+        this.vramShort = null
+        if (hw.gpu.kind === 'nvidia') await this.server.stop()
+        const short = hw.gpu.kind === 'nvidia' ? vramShortage(fit, hw, (await vramUsedMB()) * 1024 * 1024) : null
         const info = await this.server.start({ exe, args, port: settings.port, modelId: m.id, context: fit.context, signal, onStatus: s => { job.message = s } })
         if (signal.aborted) throw new Error('已取消')
         job.message = '正在接入 DSH'
@@ -377,8 +383,9 @@ export class Desk {
         if (linked.isDefault && linked.previousDefault) await this.store.update({ previousDefault: linked.previousDefault })
         if (signal.aborted || this.closing) throw new Error('已取消')
         await this.store.update({ active: { id: m.id } })
-        // Measure this computer's speed once per model, after the model is already usable.
-        measure(this, m, info, fit).catch(() => {})
+        if (short) this.vramShort = { ...short, pid: info.pid }
+        // Measure this computer's speed once per model, once it is usable. Not on a crowded card: that run is far slower.
+        else measure(this, m, info, fit).catch(() => {})
         return linked.defaultError || `${m.name} 已启动，DSH 里可以用了`
       } catch (err) {
         // Never leave a server holding memory that DSH cannot reach.

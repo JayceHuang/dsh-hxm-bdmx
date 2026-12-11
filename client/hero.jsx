@@ -1,7 +1,7 @@
 // What is going on with the model itself: the one that is running (go chat, stop), or a start that failed.
 // Speed figures, starter tasks and the check-up stay folded until asked for.
 import React from 'react'
-import { post } from './api.js'
+import { gb, post } from './api.js'
 import { ExamCard } from './exam.jsx'
 import { attempt, Button, Text } from './ui.jsx'
 import { Callout, ModelMark, StatRow } from './viz.jsx'
@@ -26,6 +26,7 @@ function Running({ state, reload, goChat }) {
   const m = models.find(x => x.id === server.modelId)
   const examRunning = jobs.some(j => j.key === 'exam' && j.status === 'running')
   const sub = !link.registered ? '模型在运行，但还没接入 DSH。点「停止」后重新启动一次。'
+    : state.vramShort ? '只在这台电脑上运行，对话内容不会发到网上' // the measured speed does not hold on a crowded card
     : m?.bench ? `每秒写约 ${Math.round(m.bench.charsPerSec)} 个字 · 只在这台电脑上运行`
       : state.measuring === server.modelId ? '正在测速，十几秒后显示' : '只在这台电脑上运行，对话内容不会发到网上'
   return (
@@ -41,9 +42,14 @@ function Running({ state, reload, goChat }) {
         <Button onClick={() => attempt(() => post('model/stop'), '已停止，DSH 换回了原来的模型').then(reload)}>停止</Button>
         <button type="button" className="lm-link" aria-expanded={more} onClick={() => setMore(v => !v)}>{more ? '收起' : '详情'}</button>
       </section>
+      {state.vramShort ? (
+        <Callout tone="warn" title="显存被别的程序占用，现在会很慢">
+          启动时显卡的显存已经被别的程序占了约 {gb(state.vramShort.usedBytes)}，只剩约 {gb(state.vramShort.freeBytes)}，这个模型要用约 {gb(state.vramShort.plannedBytes)}。放不下的部分只能挤进内存，回答会慢很多。先关掉游戏、别的 AI 软件或占显存的程序，再点「停止」后重新启动。
+        </Callout>
+      ) : null}
       {more ? (
         <section className="lm-fold-body">
-          {m?.bench ? (
+          {m?.bench && !state.vramShort ? (
             <StatRow items={[
               { label: '写字速度', value: Math.round(m.bench.charsPerSec), unit: '字/秒', sub: `即每秒生成 ${Math.round(m.bench.genPerSec)} 个 token`, hint: '这台电脑实测的生成速度：模型写出来的字数除以用时。token 是模型计数的单位，一个 token 大约是一到两个汉字。' },
               { label: '读一万字', value: m.bench.promptPerSec ? Math.max(1, Math.round(10000 / (m.bench.promptPerSec * READ_CHARS_PER_TOKEN))) : '-', unit: '秒', hint: `按测速时每秒读入 ${m.bench.promptPerSec} 个 token 折算` },

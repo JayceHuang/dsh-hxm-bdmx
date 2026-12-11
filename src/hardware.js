@@ -70,15 +70,28 @@ export async function memoryInUse(pid) {
     const r = await runCapture('ps', ['-o', 'rss=', '-p', String(Number(pid))], { timeout: 5000 })
     rssMB = Math.round(Number(r.stdout.trim()) / 1024) || 0
   }
-  let vramUsedMB = 0
-  if (!isMac) {
-    const sysRoot = process.env.SystemRoot || process.env.windir || 'C:\\Windows'
-    for (const cmd of isWin ? ['nvidia-smi', `${sysRoot}\\System32\\nvidia-smi.exe`] : ['nvidia-smi']) {
-      const r = await runCapture(cmd, ['--query-gpu=memory.used', '--format=csv,noheader,nounits'], { timeout: 10_000 })
-      if (r.code === 0) { vramUsedMB = Math.max(0, ...r.stdout.split(/\r?\n/).map(Number).filter(Number.isFinite)); break }
-    }
+  return { rssMB, vramUsedMB: await vramUsedMB() }
+}
+
+/** Parse `nvidia-smi --query-gpu=memory.total,memory.used`: used MB of the card with the most memory (the one we plan for). */
+export function parseVramUsed(text) {
+  let best = null
+  for (const line of String(text).split(/\r?\n/)) {
+    const m = /^\s*(\d+)\s*,\s*(\d+)\s*$/.exec(line)
+    if (m && (!best || Number(m[1]) > best.total)) best = { total: Number(m[1]), used: Number(m[2]) }
   }
-  return { rssMB, vramUsedMB }
+  return best ? best.used : 0
+}
+
+/** Memory in use on the NVIDIA card right now, in MB (every program's share, the desktop's included). 0 when unknown. */
+export async function vramUsedMB() {
+  if (isMac) return 0
+  const sysRoot = process.env.SystemRoot || process.env.windir || 'C:\\Windows'
+  for (const cmd of isWin ? ['nvidia-smi', `${sysRoot}\\System32\\nvidia-smi.exe`] : ['nvidia-smi']) {
+    const r = await runCapture(cmd, ['--query-gpu=memory.total,memory.used', '--format=csv,noheader,nounits'], { timeout: 10_000 })
+    if (r.code === 0) return parseVramUsed(r.stdout)
+  }
+  return 0
 }
 
 async function otherGpuName() {

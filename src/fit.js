@@ -42,11 +42,20 @@ export function systemReserve(ram) {
   return Math.min(6 * GiB, Math.max(3 * GiB, ram * 0.25))
 }
 
+/**
+ * How far past the card's memory a sparse model (catalog `sparse`: a mixture of experts that touches a fraction of its
+ * weights per token) may reach and still count as "能跑". Measured on an RTX 5070 Ti 16 GB, 2026-12-11: Qwen4 35B-A3B
+ * IQ2_M is planned 1.8 GB over the card and wrote 67 tokens per second. Nothing larger has been measured, and no
+ * dense model has, so both keep "能跑但慢".
+ */
+const SPARSE_SPILL = 1.85 * GiB
+
 /** Classify one requirement against the budgets. */
-export function level(needBytes, b) {
+export function level(needBytes, b, sparse = false) {
   if (b.fast > 0) {
     if (needBytes <= b.fast * 0.85) return 'smooth'
     if (needBytes <= b.fast) return 'ok'
+    if (sparse && b.kind === 'nvidia' && needBytes <= Math.min(b.fast + SPARSE_SPILL, b.fast + b.spill)) return 'ok'
   }
   // NVIDIA: llama.cpp fits what it can on the card and keeps the rest in system memory. CPU only: all in memory.
   if (needBytes <= b.fast + b.spill) return 'slow'
@@ -60,15 +69,44 @@ export function fitModel(model, hw) {
   const b = budgets(hw)
   const contexts = CONTEXTS.filter(c => c <= (model.contextMax || 131072))
   const floor = contexts[contexts.length - 1]
-  const best = level(estimateBytes(model, floor), b)
-  const context = contexts.find(c => level(estimateBytes(model, c), b) === best) ?? floor
+  const sparse = Boolean(model.sparse)
+  const best = level(estimateBytes(model, floor), b, sparse)
+  // The largest context at that level, but never one that spills when the smallest fits on the card whole.
+  const whole = estimateBytes(model, floor) <= b.fast
+  const context = contexts.find(c => level(estimateBytes(model, c), b, sparse) === best && (!whole || estimateBytes(model, c) <= b.fast)) ?? floor
   const need = estimateBytes(model, context)
-  const available = b.fast + (best === 'slow' ? b.spill : 0)
+  // split: part of the model lives in system memory (NVIDIA only). llama.cpp must then place the layers itself.
+  const split = b.kind === 'nvidia' && best !== 'no' && need > b.fast
+  const available = b.fast + (split ? b.spill : 0)
   const reason = best === 'no'
     ? `至少需要约 ${gb(estimateBytes(model, floor))}G，这台电脑最多能给模型约 ${gb(b.fast + b.spill)}G`
     : `需要约 ${gb(need)}G，这台电脑能给模型约 ${gb(available)}G`
   // budgetBytes: the memory this model is measured against (GPU memory, plus system memory when it has to spill).
-  return { level: best, label: LEVEL_LABEL[best], context, needBytes: Math.round(need), budgetBytes: Math.round(b.fast + (best === 'slow' || best === 'no' ? b.spill : 0)), reason }
+  return { level: best, label: LEVEL_LABEL[best], context, split, needBytes: Math.round(need), budgetBytes: Math.round(b.fast + (split || best === 'slow' || best === 'no' ? b.spill : 0)), reason }
+}
+
+/**
+ * A shortfall below this says nothing. A desktop with a browser playing video holds 1.5 to 2.5 GB, and where between
+ * that and the measured 8 GB the speed starts to fall has not been measured.
+ */
+const VRAM_SLACK = 2 * GiB
+
+/**
+ * NVIDIA only: how much of the card this model was planned to use that other programs hold right now.
+ * Measured on an RTX 5070 Ti, 2026-12-11: with 8 GB held by another program, Qwen4 35B-A3B IQ2_M still started but
+ * wrote 6 tokens per second instead of 67. Null when there is enough room, or nothing to compare.
+ * @param {{needBytes:number}} fit
+ * @param {any} hw
+ * @param {number} usedBytes memory in use on the card before the model loads
+ */
+export function vramShortage(fit, hw, usedBytes) {
+  if (hw?.gpu?.kind !== 'nvidia' || !(usedBytes > 0)) return null
+  const b = budgets(hw)
+  const planned = Math.min(fit.needBytes, b.fast)
+  const free = Math.max(0, hw.gpu.vramBytes - usedBytes)
+  const short = planned - free
+  if (!(short > VRAM_SLACK)) return null
+  return { usedBytes: Math.round(usedBytes), freeBytes: Math.round(free), plannedBytes: Math.round(planned), shortBytes: Math.round(short) }
 }
 
 /**

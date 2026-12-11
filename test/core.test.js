@@ -7,8 +7,9 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { loadCatalog } from '../src/library.js'
 import { adoptFile, ensureBlob, modelSources } from '../src/download.js'
-import { budgets, fitModel, rankCatalog, systemReserve } from '../src/fit.js'
-import { parseNvidiaSmi } from '../src/hardware.js'
+import { budgets, estimateBytes, fitModel, rankCatalog, systemReserve, vramShortage } from '../src/fit.js'
+import { offloadOf } from '../src/bench.js'
+import { parseNvidiaSmi, parseVramUsed } from '../src/hardware.js'
 import { providerRoute } from '../src/link.js'
 import { assetFor, ASSETS } from '../src/runtime.js'
 import { explain, serverArgs } from '../src/server.js'
@@ -53,6 +54,59 @@ test('NVIDIA: models larger than VRAM spill into RAM and are marked slow', () =>
   assert.equal(fitModel(small, nv(8, 32)).level, 'smooth')
 })
 
+test('NVIDIA: a sparse model slightly over the card counts as usable, a dense one does not', () => {
+  // RTX 5070 Ti 16 GB with 32 GB of memory, as nvidia-smi reports it (16303 MiB): measured 67 tokens per second.
+  const card = { ramBytes: 32 * G, gpu: { kind: 'nvidia', name: 'RTX 5070 Ti', vramBytes: 16303 * 1024 * 1024 } }
+  const iq2 = fitModel(catalog.find(m => m.id === 'qwen4-35b-a3b-iq2m'), card)
+  assert.equal(iq2.level, 'ok')
+  assert.equal(iq2.split, true, 'it still spills, so llama.cpp must place the layers')
+  assert.ok(iq2.budgetBytes > budgets(card).fast, 'the meter is drawn against card plus memory')
+  const q3 = fitModel(catalog.find(m => m.id === 'qwen4-35b-a3b-q3'), card)
+  assert.equal(q3.level, 'slow', 'far over the card stays slow')
+  assert.equal(q3.split, true)
+  const dense = fitModel(catalog.find(m => m.id === 'qwen3.8-27b-iq4xs'), card)
+  assert.equal(dense.level, 'slow', 'no measurement for dense models: unchanged')
+  const small = fitModel(catalog.find(m => m.id === 'qwen3.5-9b-q4'), card)
+  assert.equal(small.level, 'smooth')
+  assert.equal(small.split, false)
+  assert.equal(rankCatalog(catalog, card).recommended, 'qwen3.5-9b-q4', 'the recommendation stays a model that fits whole')
+  // Only the measured overflow counts: on a 24 GB card the 4-bit build is about 3 GB over, which nobody has measured.
+  const card24 = { ramBytes: 64 * G, gpu: { kind: 'nvidia', name: 'RTX 4090', vramBytes: 24564 * 1024 * 1024 } }
+  assert.equal(fitModel(catalog.find(m => m.id === 'qwen4-35b-a3b-q4'), card24).level, 'slow')
+  const card20 = { ramBytes: 64 * G, gpu: { kind: 'nvidia', name: 'x', vramBytes: 20480 * 1024 * 1024 } }
+  assert.equal(fitModel(catalog.find(m => m.id === 'qwen4-35b-a3b-q3'), card20).level, 'slow', '1.88 GB over is past what was measured')
+  // A model that fits whole at the smaller context never trades that for a bigger context that spills.
+  for (const mib of [17500, 18000, 21800, 22300, 27000, 27600]) {
+    const c = { ramBytes: 64 * G, gpu: { kind: 'nvidia', name: 'x', vramBytes: mib * 1024 * 1024 } }
+    for (const m of catalog.filter(x => x.sparse)) {
+      const f = fitModel(m, c)
+      const floorNeed = estimateBytes(m, 32768)
+      if (floorNeed <= budgets(c).fast) assert.equal(f.split, false, `${m.id} on ${mib} MiB`)
+    }
+  }
+  // Apple and CPU-only computers are not touched by the sparse rule.
+  assert.equal(fitModel(catalog.find(m => m.id === 'qwen4-35b-a3b-iq2m'), mac(16)).split, false)
+})
+
+test('NVIDIA: a crowded card is reported before the model loads', () => {
+  const card = { ramBytes: 32 * G, gpu: { kind: 'nvidia', name: 'RTX 5070 Ti', vramBytes: 16303 * 1024 * 1024 } }
+  const iq2 = fitModel(catalog.find(m => m.id === 'qwen4-35b-a3b-iq2m'), card)
+  const M = 1024 * 1024
+  assert.equal(vramShortage(iq2, card, 700 * M), null, 'a normal desktop')
+  assert.equal(vramShortage(iq2, card, 2500 * M), null, 'a browser playing video on top is within the slack')
+  const crowded = vramShortage(iq2, card, 8005 * M)
+  assert.ok(crowded && crowded.shortBytes > 6 * G && crowded.freeBytes < 9 * G)
+  const small = fitModel(catalog.find(m => m.id === 'qwen3.5-4b-q4'), card)
+  assert.equal(vramShortage(small, card, 8005 * M), null, 'a small model still fits beside it')
+  assert.equal(vramShortage(iq2, card, 0), null, 'unknown usage says nothing')
+  assert.equal(vramShortage(iq2, mac(64), 8005 * M), null)
+  // Two cards: the usage read is the big card's, not the busiest one's.
+  assert.equal(parseVramUsed('24564, 600\r\n8192, 7900\r\n'), 600)
+  assert.equal(parseVramUsed('16303, 8005\n'), 8005)
+  assert.equal(parseVramUsed('not available'), 0)
+  assert.equal(offloadOf(card, iq2), 'partial', 'a split model is reported as partly offloaded whatever its label')
+})
+
 test('CPU only machines never get smooth', () => {
   const { rows } = rankCatalog(catalog, { ramBytes: 32 * G, gpu: { kind: 'none' } })
   assert.ok(rows.every(r => r.fit.level === 'slow' || r.fit.level === 'no'))
@@ -77,9 +131,10 @@ test('server arguments', () => {
   const a = serverArgs({ modelPath: '/m.gguf', alias: 'x', port: 18080, context: 65536, gpuLayers: 'all', thinking: false })
   assert.ok(a.includes('-ngl') && a.includes('999'))
   assert.equal(a[a.indexOf('--host') + 1], '127.0.0.1')
-  assert.ok(a.includes('--chat-template-kwargs'))
+  assert.equal(a[a.indexOf('--reasoning') + 1], 'off')
+  assert.ok(!a.includes('--chat-template-kwargs'), 'the deprecated way of turning thinking off is gone')
   const b = serverArgs({ modelPath: '/m.gguf', alias: 'x', port: 1, context: 16384, gpuLayers: 'auto', thinking: true })
-  assert.ok(!b.includes('-ngl') && !b.includes('--chat-template-kwargs'))
+  assert.ok(!b.includes('-ngl') && !b.includes('--reasoning'))
   assert.equal(b[b.indexOf('--load-mode') + 1], 'none')
   assert.ok(!a.includes('--load-mode'), 'a model that fits on the GPU keeps the default loading')
 })

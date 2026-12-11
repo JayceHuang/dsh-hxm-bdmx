@@ -24,6 +24,7 @@
   "models": [
     {
       "id": "qwen4-35b-a3b-q4",
+      "sparse": true,
       "name": "千问 4 · 35B（4 位）",
       "grade": "标准版",
       "family": "qwen4",
@@ -57,6 +58,7 @@
     },
     {
       "id": "qwen4-35b-a3b-q3",
+      "sparse": true,
       "name": "千问 4 · 35B（3 位）",
       "grade": "省内存版",
       "family": "qwen4",
@@ -87,6 +89,7 @@
     },
     {
       "id": "qwen4-35b-a3b-iq2m",
+      "sparse": true,
       "name": "千问 4 · 35B（2 位精简版）",
       "grade": "极限压缩版",
       "family": "qwen4",
@@ -186,6 +189,7 @@
     },
     {
       "id": "qwen4-35b-a3b-q4-unc",
+      "sparse": true,
       "name": "千问 4 · 35B（4 位 · 去拒答）",
       "grade": "标准版",
       "family": "qwen4",
@@ -218,6 +222,7 @@
     },
     {
       "id": "qwen4-35b-a3b-q3-unc",
+      "sparse": true,
       "name": "千问 4 · 35B（3 位 · 去拒答）",
       "grade": "省内存版",
       "family": "qwen4",

@@ -119,7 +119,7 @@ export function computerInfo(hw, battery = null) {
 export function offloadOf(hw, fit) {
   if (hw.gpu.kind === 'apple') return 'full'
   if (hw.gpu.kind !== 'nvidia') return 'cpu'
-  return fit.level === 'slow' ? 'partial' : 'full'
+  return fit.level === 'slow' || fit.split ? 'partial' : 'full'
 }
 
 export function sharePayload({ installId, pluginVersion, hw, battery, model, sha, fit, build, bench, failure }) {
