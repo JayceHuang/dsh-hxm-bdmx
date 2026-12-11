@@ -1,8 +1,8 @@
 {
   "name": "dsh-hxm-bdmx",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "DeepSeek Harness 本地模型：按你的电脑配置推荐能跑的模型，一键下载、启动，并接入 DSH 当默认模型。Windows / macOS / Linux。",
-  "updateNotes": "页面上可以一键更新；A 卡和 Intel 独立显卡会用上显卡；测速结果改为默认匿名分享，可在设置里关闭；运行中的模型下面可以点评价：够用、勉强、不行。",
+  "updateNotes": "对话太长报错时，页面会提醒发生了什么、怎么办（输入 /compact 或新开会话）；支持 DGX Spark 这类统一内存的 NVIDIA 机器；第一次打开会说明测速结果匿名分享，可当场关闭。",
   "type": "module",
   "main": "src/host.js",
   "exports": {

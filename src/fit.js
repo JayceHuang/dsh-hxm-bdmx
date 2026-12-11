@@ -34,6 +34,10 @@ export function budgets(hw) {
     const gpuLimit = ram * (ram > 36 * GiB ? 0.75 : 0.67)
     return { kind: 'apple', fast: Math.min(gpuLimit, ram - reserve), spill: 0 }
   }
+  if (hw.gpu.kind === 'nvidia' && hw.gpu.unified) {
+    // DGX Spark and other GB10 machines: the graphics side uses system memory. NVIDIA lists about 119 of 128 GB for it.
+    return { kind: 'unified', fast: Math.min(ram * 0.93, ram - reserve), spill: 0 }
+  }
   if (hasCard(hw)) {
     return { kind: hw.gpu.kind === 'nvidia' ? 'nvidia' : 'card', fast: Math.max(0, hw.gpu.vramBytes - 0.8 * GiB), spill: Math.max(0, ram - reserve - 2 * GiB) * 0.8 }
   }

@@ -27,6 +27,8 @@ export const DEFAULT_STATE = {
   reports: {},
   /** "How is this model for you?" answers, by model id ({ rating, uses, sha, at, shared }). */
   feedback: {},
+  /** The last request that was longer than the conversation length ({ at, modelId, promptTokens, context }). */
+  overflow: null,
   /** Share speed results anonymously: on unless false (null: the switch was never touched). */
   shareBench: null,
   /** Random number that keeps one computer from being counted twice. Made with the first result sent; forgotten when sharing goes off. */

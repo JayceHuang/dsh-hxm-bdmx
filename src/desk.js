@@ -6,7 +6,7 @@ import { existsSync } from 'node:fs'
 import { stat, statfs } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 import { parseSources } from './download.js'
-import { noteEvent, noteStartFailure } from './events.js'
+import { noteEvent, noteOverflow, noteStartFailure } from './events.js'
 import { shareFeedback } from './feedback.js'
 import { fitModel, hasCard, rankCatalog, vramShortage } from './fit.js'
 import { detectHardware, vramUsedMB } from './hardware.js'
@@ -42,7 +42,7 @@ export class Desk {
     this.catalogKey = ''
     this.jobs = new Jobs()
     this.store = new Store(this.paths.state)
-    this.server = new ModelServer(this.paths.logs, () => { this.onCrash() })
+    this.server = new ModelServer(this.paths.logs, () => { this.onCrash() }, (hit) => { noteOverflow(this, hit) })
     this.lock = Promise.resolve()
   }
 

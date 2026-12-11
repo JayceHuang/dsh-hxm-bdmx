@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { eventFields, noteEvent } from '../src/events.js'
+import { eventFields, noteEvent, noteOverflow } from '../src/events.js'
+import { overflowIn } from '../src/server.js'
 import { applyUpdate, checkUpdate, compareVersions, CURRENT, fetchLatest } from '../src/update.js'
 
 test('compares plain versions; pre-releases and junk never count as newer', () => {
@@ -130,4 +131,33 @@ test('counts of download and start carry no more than the listed fields, and sto
   assert.equal(await noteEvent({ ...fakeDesk({}), events: true, closing: true }, 'start', 'm', '', { fetchImpl }), false)
   assert.equal(asked.length, 1)
   assert.equal(await noteEvent(on, 'download', 'm', '', { fetchImpl: async () => { throw new Error('offline') } }), false, 'never throws')
+})
+
+test('a request longer than the conversation length is recognised in the server log, remembered and counted', async () => {
+  // The line as llama-server b12973 logged it on 2026-12-12.
+  assert.deepEqual(overflowIn('209.17.752.767 E srv    send_error: task id = 32153, error: request (99023 tokens) exceeds the available context size (65536 tokens), try increasing it'), { promptTokens: 99023, context: 65536 })
+  assert.equal(overflowIn('0.55.491.395 I slot print_timing: id  0 | task 2 |       total time =   36716.46 ms / 19253 tokens'), null)
+  assert.equal(overflowIn(''), null)
+  const asked = []
+  const fetchImpl = async (url) => { asked.push(new URL(url)); return { ok: true } }
+  const day1 = Date.UTC(2026, 11, 12, 3), day2 = Date.UTC(2026, 11, 13, 3)
+  const desk = { ...fakeDesk({}), events: true }
+  await noteOverflow(desk, { modelId: 'qwen3.5-4b-q4', promptTokens: 65556, context: 65536 }, { fetchImpl, now: day1 })
+  // A client retrying in a loop: the page shows the latest, the count goes out once per model and day.
+  await noteOverflow(desk, { modelId: 'qwen3.5-4b-q4', promptTokens: 70000, context: 65536 }, { fetchImpl, now: day1 + 5000 })
+  assert.deepEqual(desk.store.value.overflow, { at: day1 + 5000, modelId: 'qwen3.5-4b-q4', promptTokens: 70000, context: 65536 })
+  assert.equal(asked.length, 1)
+  assert.equal(asked[0].searchParams.get('ev'), 'overflow')
+  assert.equal(asked[0].searchParams.get('model'), 'qwen3.5-4b-q4')
+  assert.equal(asked[0].searchParams.get('kind'), '', 'how long the request was is not sent')
+  await noteOverflow(desk, { modelId: 'qwen3.5-9b-q4', promptTokens: 9, context: 8 }, { fetchImpl, now: day1 + 9000 })
+  await noteOverflow(desk, { modelId: 'qwen3.5-9b-q4', promptTokens: 9, context: 8 }, { fetchImpl, now: day2 })
+  assert.equal(asked.length, 3, 'another model, and another day, count again')
+  // Counting switched off: still remembered for the page, nothing sent.
+  const off = { ...fakeDesk({ checkUpdates: false }), events: true }
+  await noteOverflow(off, { modelId: 'm', promptTokens: 9, context: 8 }, { fetchImpl })
+  assert.equal(off.store.value.overflow.modelId, 'm')
+  assert.equal(asked.length, 3)
+  // A log chunk can end mid-line and Windows ends lines with CRLF: the line is still read whole.
+  assert.deepEqual(overflowIn('E srv send_error: task id = 1, error: request (70000 tokens) exceeds the available context size (32768 tokens), try increasing it\r'), { promptTokens: 70000, context: 32768 })
 })

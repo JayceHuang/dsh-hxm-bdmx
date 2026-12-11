@@ -13,6 +13,8 @@ export function parseNvidiaSmi(text) {
   for (const line of String(text).split(/\r?\n/)) {
     const m = /^(.+?),\s*(\d+)\s*$/.exec(line.trim())
     if (m) gpus.push({ name: m[1].trim(), vramBytes: Number(m[2]) * 1024 * 1024 })
+    // "NVIDIA GB10, [N/A]": no memory of its own. The chip in a DGX Spark shares system memory with the processor.
+    else if (/^(.+?),\s*\[N\/A\]\s*$/i.test(line.trim())) gpus.push({ name: line.trim().replace(/,\s*\[N\/A\]\s*$/i, '').trim(), vramBytes: 0, unified: true })
   }
   return gpus
 }
@@ -99,8 +101,9 @@ export function parseGpuDraw(text) {
   let best = null
   for (const line of String(text).split(/\r?\n/)) {
     // A laptop card or an old driver may answer "[N/A]" or "[Not Supported]" for one field: that reads as 0 (unknown).
-    const m = /^\s*(\d+)\s*,\s*([^,]+?)\s*,\s*([^,]+?)\s*$/.exec(line)
-    if (m && (!best || Number(m[1]) > best.total)) best = { total: Number(m[1]), powerW: Number(m[2]) || 0, tempC: Number(m[3]) || 0 }
+    const m = /^\s*([^,]+?)\s*,\s*([^,]+?)\s*,\s*([^,]+?)\s*$/.exec(line)
+    // The total is only used to pick the biggest card; a shared-memory chip answers "[N/A]" for it.
+    if (m && /^(\d+|\[N\/A\])$/i.test(m[1]) && (!best || (Number(m[1]) || 0) > best.total)) best = { total: Number(m[1]) || 0, powerW: Number(m[2]) || 0, tempC: Number(m[3]) || 0 }
   }
   return best ? { powerW: Math.round(best.powerW), tempC: Math.round(best.tempC) } : { powerW: 0, tempC: 0 }
 }
@@ -188,7 +191,7 @@ export async function detectHardware({ refresh = false } = {}) {
     const gpus = isMac ? [] : await nvidia()
     if (gpus.length) {
       const best = gpus.reduce((a, b) => (b.vramBytes > a.vramBytes ? b : a))
-      value = { os, arch, cpu, ramBytes, gpu: { kind: 'nvidia', name: best.name, vramBytes: best.vramBytes }, backend: 'vulkan' }
+      value = { os, arch, cpu, ramBytes, gpu: { kind: 'nvidia', name: best.name, vramBytes: best.vramBytes, ...(best.unified ? { unified: true } : {}) }, backend: 'vulkan' }
     } else {
       // vramBytes above 0 means a card of its own that the Vulkan build can use; an integrated one stays on CPU.
       const card = await otherGpu()

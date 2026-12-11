@@ -52,6 +52,31 @@ function Feedback({ model, sharing, reload }) {
   )
 }
 
+const OVERFLOW_KEY = 'lm-overflow-seen'
+const DAY_MS = 24 * 60 * 60_000
+const HOW_TO_SHORTEN = '在对话框里输入 /compact 把前面的对话压缩成摘要，或者新开一个会话；很长的文档分几段发'
+
+/**
+ * A request in the last day was longer than the model's conversation length. DSH usually recovers by itself (it
+ * shortens the conversation and tries again); when it cannot, the chat shows a raw English error. Either way the
+ * user learns here what happened and what to do. Shown until dismissed; a later one shows again.
+ */
+function OverflowNotice({ overflow, models }) {
+  const [seen, setSeen] = React.useState(() => { try { return Number(window.localStorage.getItem(OVERFLOW_KEY)) || 0 } catch { return 0 } })
+  // Compared by identity, not order: a clock set back must not hide a later one.
+  if (!overflow?.at || overflow.at === seen || Math.abs(Date.now() - overflow.at) > DAY_MS) return null
+  const close = () => {
+    try { window.localStorage.setItem(OVERFLOW_KEY, String(overflow.at)) } catch {}
+    setSeen(overflow.at)
+  }
+  const name = models.find(m => m.id === overflow.modelId)?.name || overflow.modelId
+  return (
+    <Callout tone="warn" title="有一次发给模型的内容超出了它一次能记住的长度">
+      {new Date(overflow.at).toLocaleString()}，发给「{name}」的内容共 {overflow.promptTokens} 个 token，当时的上限是 {overflow.context} 个，超出 {overflow.promptTokens - overflow.context} 个。DeepSeek Harness 一般会自动把前面的对话压缩成摘要再重试，中间会卡几十秒，等它就行。如果对话页显示「处理失败」和 CONTEXT_WINDOW_EXCEEDED，说明它没救回来：{HOW_TO_SHORTEN}。　<button type="button" className="lm-link" onClick={close}>知道了</button>
+    </Callout>
+  )
+}
+
 function Running({ state, reload, goChat }) {
   const { server, link, models, jobs } = state
   const [more, setMore] = React.useState(false)
@@ -80,6 +105,7 @@ function Running({ state, reload, goChat }) {
           启动时显卡的显存已经被别的程序占了约 {gb(state.vramShort.usedBytes)}，只剩约 {gb(state.vramShort.freeBytes)}，这个模型要用约 {gb(state.vramShort.plannedBytes)}。放不下的部分只能挤进内存，回答会慢很多。先关掉游戏、别的 AI 软件或占显存的程序，再点「停止」后重新启动。
         </Callout>
       ) : null}
+      {link.registered ? <p className="lm-small lm-muted">对话太长报错（CONTEXT_WINDOW_EXCEEDED）时：{HOW_TO_SHORTEN}。</p> : null}
       {m ? <Feedback model={m} sharing={state.settings.shareBench !== false} reload={reload} /> : null}
       {more ? (
         <section className="lm-fold-body">
@@ -113,6 +139,7 @@ export function Hero({ state, reload, busy, onStart, goChat }) {
   const failed = !ready && lastStart?.status === 'error'
   return (
     <>
+      <OverflowNotice overflow={state.settings.overflow} models={state.models} />
       {ready ? <Running state={state} reload={reload} goChat={goChat} /> : null}
       {failed ? (
         <Callout tone="stop" title="启动没有成功">

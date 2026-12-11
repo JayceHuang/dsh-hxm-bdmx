@@ -19,6 +19,7 @@ export function checkItems(state) {
   const items = [
     { name: '系统', level: supported ? 'smooth' : 'no', value: `${OS_NAME[hw.os] || hw.os} · ${hw.arch === 'arm64' ? 'ARM 64 位' : hw.arch === 'x64' ? '64 位' : hw.arch}`, note: supported ? '支持' : '暂不支持' },
     gpu.kind === 'apple' ? { name: '芯片', level: 'smooth', value: gpu.name, note: '苹果芯片，内存和显存共用' }
+      : gpu.unified ? { name: '芯片', level: 'smooth', value: gpu.name, note: '统一内存，内存和显存共用' }
       : gpu.kind === 'nvidia' || gpu.vramBytes > 0 ? { name: '显卡', level: 'smooth', value: `${gpu.name} · 显存 ${gb(gpu.vramBytes)}`, note: '模型优先放进显存' }
         : gpu.kind === 'other' ? { name: '显卡', level: 'slow', value: gpu.name, note: '集成显卡或读不到显存，按只用 CPU 估算' }
           : { name: '显卡', level: 'slow', value: '没有检测到独立显卡', note: `用 CPU 跑${hw.cpu ? `（${hw.cpu}）` : ''}，会慢一些` },

@@ -90,14 +90,25 @@ export function serverArgs({ modelPath, alias, port, context, gpuLayers, thinkin
   return args
 }
 
+/**
+ * A request longer than the conversation length, as llama-server logs it:
+ * "send_error: task id = 7, error: request (99023 tokens) exceeds the available context size (65536 tokens), ...".
+ */
+export function overflowIn(line) {
+  const m = /request \((\d+) tokens\) exceeds the available context size \((\d+) tokens\)/.exec(line)
+  return m ? { promptTokens: Number(m[1]), context: Number(m[2]) } : null
+}
+
 export class ModelServer {
   /**
    * @param {string} logDir
    * @param {() => void} [onCrash] called when a ready server exits on its own (crash, killed from outside)
+   * @param {(hit:{modelId:string, promptTokens:number, context:number}) => void} [onOverflow] a request was refused for being longer than the context
    */
-  constructor(logDir, onCrash) {
+  constructor(logDir, onCrash, onOverflow) {
     this.logDir = logDir
     this.onCrash = onCrash
+    this.onOverflow = onOverflow
     this.child = null
     this.info = null
     this.lastError = ''
@@ -161,9 +172,22 @@ export class ModelServer {
     if (child.pid) { live.add(child); this.recordPid(child.pid).catch(() => {}) }
     let tail = ''
     let spawnError = null
-    const keep = (d) => { log.write(d); tail = (tail + d).slice(-4000) }
-    child.stdout?.on('data', keep)
-    child.stderr?.on('data', keep)
+    // One reader per stream, each with its own unfinished line: a chunk can end in the middle of one.
+    const keep = () => {
+      let partial = ''
+      return (d) => {
+        log.write(d)
+        tail = (tail + d).slice(-4000)
+        const lines = (partial + d).split('\n')
+        partial = lines.pop().slice(-2000)
+        for (const line of lines) {
+          const hit = overflowIn(line)
+          if (hit) { try { this.onOverflow?.({ modelId: o.modelId, ...hit }) } catch {} }
+        }
+      }
+    }
+    child.stdout?.on('data', keep())
+    child.stderr?.on('data', keep())
     // Without this listener a missing or blocked executable raises an uncaught error in the DSH process.
     child.on('error', (err) => { spawnError = err; log.end() })
     child.on('exit', (code, signal) => {

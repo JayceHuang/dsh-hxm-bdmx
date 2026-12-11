@@ -90,7 +90,7 @@ export function UpdateSetting() {
     <div className="lm-row lm-wrap lm-top">
       <span className="lm-label">检查更新</span>
       <input type="checkbox" checked={info ? info.enabled : true} disabled={!info} onChange={e => toggle(e.target.checked)} />
-      <span className="lm-small lm-muted lm-grow">DeepSeek Harness 启动时和打开本页面时，问一下有没有新版本，每天最多一次。会发送插件版本、系统类型、显卡后端和一个每月更换的随机编号（用来统计有多少人在用）；开着的时候点「现在检查」或更新按钮也发这一次。模型下载完成、启动成功或启动失败、做完体检、上传体检报告时也各记一次，带上显卡类别、模型在列表里的编号和失败原因的类别（用来统计大家卡在哪一步）。不发送对话、文件和账号。关掉后都不发送，「现在检查」和更新按钮照样能用，只去 npm 读版本号。</span>
+      <span className="lm-small lm-muted lm-grow">DeepSeek Harness 启动时和打开本页面时，问一下有没有新版本，每天最多一次。会发送插件版本、系统类型、显卡后端和一个每月更换的随机编号（用来统计有多少人在用）；开着的时候点「现在检查」或更新按钮也发这一次。模型下载完成、启动成功或启动失败、做完体检、上传体检报告、对话超出模型长度上限时也各记一次，带上显卡类别、模型在列表里的编号和失败原因的类别（用来统计大家卡在哪一步）。不发送对话、文件和账号。关掉后都不发送，「现在检查」和更新按钮照样能用，只去 npm 读版本号。</span>
       <Button small kind="ghost" disabled={checking} onClick={checkNow}>{checking ? '正在检查' : '现在检查'}</Button>
       {result ? <span className="lm-small lm-full">{result}</span> : null}
       {info?.latest && !info.failed ? <UpdateButton info={info} /> : null}

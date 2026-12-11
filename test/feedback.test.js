@@ -111,3 +111,19 @@ test('a result measured by the previous version is sent as that version', () => 
   assert.equal(sharePayload({ ...base, bench: old }).v, 2)
   assert.equal(sharePayload({ ...base, bench: { ...old, v: BENCH_VERSION } }).v, BENCH_VERSION)
 })
+
+test('a DGX Spark is an NVIDIA machine with one pool of memory', async () => {
+  const { parseNvidiaSmi } = await import('../src/hardware.js')
+  const { budgets, fitModel } = await import('../src/fit.js')
+  assert.deepEqual(parseNvidiaSmi('NVIDIA GB10, [N/A]\n'), [{ name: 'NVIDIA GB10', vramBytes: 0, unified: true }])
+  assert.deepEqual(parseNvidiaSmi('NVIDIA GeForce RTX 5070 Ti, 16303\n'), [{ name: 'NVIDIA GeForce RTX 5070 Ti', vramBytes: 16303 * 1024 * 1024 }])
+  assert.deepEqual(parseGpuDraw('[N/A], 9.78, 50\n'), { powerW: 10, tempC: 50 })
+  const spark = { ramBytes: 121 * 1024 ** 3, gpu: { kind: 'nvidia', name: 'NVIDIA GB10', vramBytes: 0, unified: true } }
+  const b = budgets(spark)
+  assert.equal(b.kind, 'unified')
+  assert.ok(b.fast > 100 * 1024 ** 3 && b.spill === 0)
+  const big = { residentBytes: 60 * 1024 ** 3, kvBytesPerToken: 20000, contextMax: 65536 }
+  const fit = fitModel(big, spark)
+  assert.equal(fit.level, 'smooth')
+  assert.equal(fit.split, false)
+})
