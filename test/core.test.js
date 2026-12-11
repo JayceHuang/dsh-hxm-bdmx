@@ -74,7 +74,9 @@ test('NVIDIA: a sparse model slightly over the card counts as usable, a dense on
   const card24 = { ramBytes: 64 * G, gpu: { kind: 'nvidia', name: 'RTX 4090', vramBytes: 24564 * 1024 * 1024 } }
   assert.equal(fitModel(catalog.find(m => m.id === 'qwen4-35b-a3b-q4'), card24).level, 'slow')
   const card20 = { ramBytes: 64 * G, gpu: { kind: 'nvidia', name: 'x', vramBytes: 20480 * 1024 * 1024 } }
-  assert.equal(fitModel(catalog.find(m => m.id === 'qwen4-35b-a3b-q3'), card20).level, 'slow', '1.88 GB over is past what was measured')
+  // The 3-bit build on a 20 GB card: 1.88 GB over at 64K is past what was measured, so it gets the 32K context, 1.1 GB over.
+  const q3on20 = fitModel(catalog.find(m => m.id === 'qwen4-35b-a3b-q3'), card20)
+  assert.deepEqual([q3on20.level, q3on20.context, q3on20.split], ['ok', 32768, true])
   // A model that fits whole at the smaller context never trades that for a bigger context that spills.
   for (const mib of [17500, 18000, 21800, 22300, 27000, 27600]) {
     const c = { ramBytes: 64 * G, gpu: { kind: 'nvidia', name: 'x', vramBytes: mib * 1024 * 1024 } }
