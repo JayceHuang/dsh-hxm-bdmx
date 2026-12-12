@@ -178,7 +178,7 @@ test('speed is measured with the fixed task, and what would be shared holds noth
     assert.ok(sharePayload({ installId: 'id-1', pluginVersion: '0.1.0', hw: odd, model, fit: fitModel(model, hw), build: RUNTIME_BUILD, bench: null, failure: { kind: 'port' } }).computer.cpu.length <= 80)
     const p = sharePayload({ installId: 'id-1', pluginVersion: '0.1.0', hw, model, fit: fitModel(model, hw), build: RUNTIME_BUILD, bench: { ...r, loadMs: 9000 }, failure: null })
     assert.deepEqual(Object.keys(p).sort(), ['backend', 'computer', 'engineBuild', 'installId', 'model', 'plugin', 'result', 'v'])
-    assert.deepEqual(Object.keys(p.computer).sort(), ['arch', 'cpu', 'gpu', 'gpuCores', 'gpuKind', 'onBattery', 'os', 'ramGB', 'vramGB'])
+    assert.deepEqual(Object.keys(p.computer).sort(), ['arch', 'cpu', 'gpu', 'gpuCores', 'gpuKind', 'onBattery', 'os', 'ramGB', 'ramMHz', 'ramSticks', 'ramType', 'vramGB'])
     assert.deepEqual(Object.keys(p.model).sort(), ['context', 'file', 'fit', 'id', 'offload', 'quant', 'repo', 'sha256'])
     assert.equal(p.model.offload, 'full')
     assert.equal(p.model.file.includes('/'), false)

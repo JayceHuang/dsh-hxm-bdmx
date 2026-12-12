@@ -8,8 +8,8 @@ import { test } from 'node:test'
 import { loadCatalog } from '../src/library.js'
 import { adoptFile, ensureBlob, modelSources } from '../src/download.js'
 import { budgets, estimateBytes, fitModel, hasCard, rankCatalog, systemReserve, vramShortage } from '../src/fit.js'
-import { offloadOf } from '../src/bench.js'
-import { isCard, parseNvidiaSmi, parseVramUsed, pickAdapter } from '../src/hardware.js'
+import { computerInfo, offloadOf } from '../src/bench.js'
+import { isCard, parseNvidiaSmi, parseRam, parseVramUsed, pickAdapter } from '../src/hardware.js'
 import { providerRoute } from '../src/link.js'
 import { assetFor, ASSETS } from '../src/runtime.js'
 import { explain, serverArgs } from '../src/server.js'
@@ -340,4 +340,22 @@ test('an AMD or Intel card is found past virtual adapters and planned like a car
   const amd16 = { ramBytes: 32 * G, gpu: { kind: 'other', name: 'AMD Radeon RX 7800 XT', vramBytes: 16 * G } }
   assert.equal(fitModel(iq2, amd16).level, 'slow', 'not measured on an AMD card')
   assert.equal(fitModel(iq2, { ...amd16, gpu: { ...amd16.gpu, kind: 'nvidia' } }).level, 'ok')
+})
+
+test('memory modules: generation, running speed and count, as read on Windows', () => {
+  // Read on Win10 with two 16 GB DDR4 modules, 2026-12-12.
+  assert.deepEqual(parseRam('26|2667|2667|17179869184\r\n26|2667|2667|17179869184\r\n'), { type: 'DDR4', mhz: 2667, sticks: 2 })
+  assert.deepEqual(parseRam('34|5600|6000|34359738368\n34|5600|6000|34359738368\n'), { type: 'DDR5', mhz: 5600, sticks: 2 }, 'the speed it runs at, not the rated one')
+  assert.deepEqual(parseRam('34||6000|1\n'), { type: 'DDR5', mhz: 6000, sticks: 1 }, 'older systems report only the rated speed')
+  assert.deepEqual(parseRam('26|2400|2400|1\n34|4800|4800|1\n'), { type: '', mhz: 2400, sticks: 2 }, 'mixed or unknown types are not guessed')
+  assert.deepEqual(parseRam('0|0|0|1\n'), { type: '', mhz: 0, sticks: 1 })
+  assert.deepEqual(parseRam(''), { type: '', mhz: 0, sticks: 0 })
+  assert.deepEqual(parseRam('some error text'), { type: '', mhz: 0, sticks: 0 })
+  assert.equal(parseRam('34|4800|4800|1\n'.repeat(70)).sticks, 64, 'a big server stays inside what the website accepts')
+  // What is shared: the three fields, and blanks where the computer has none (macOS, Linux, an older cached reading).
+  const pc = { os: 'win32', arch: 'x64', cpu: 'c', ramBytes: 32 * 1024 ** 3, gpu: { kind: 'nvidia', name: 'g', vramBytes: 0 }, ram: parseRam('26|2667|2667|1\n26|2667|2667|1\n') }
+  const shared = computerInfo(pc)
+  assert.deepEqual([shared.ramType, shared.ramMHz, shared.ramSticks], ['DDR4', 2667, 2])
+  const mac = computerInfo({ ...pc, ram: undefined })
+  assert.deepEqual([mac.ramType, mac.ramMHz, mac.ramSticks], ['', 0, 0])
 })

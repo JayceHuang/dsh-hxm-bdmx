@@ -41,7 +41,7 @@ export function Settings({ state, reload, onClose }) {
       <div className="lm-row lm-wrap lm-top">
         <span className="lm-label">分享测速</span>
         <input type="checkbox" checked={state.settings.shareBench !== false} onChange={e => attempt(() => post('settings', { shareBench: e.target.checked }), e.target.checked ? '已开启分享' : '已关闭，不再发送').then(reload)} />
-        <span className="lm-small lm-muted lm-grow">默认开启，关掉后不再发送。模型第一次启动后会测一次速，结果连同这台电脑的配置（芯片和显卡型号、内存和显存大小、系统类型）匿名发到 bdmx.ai 并公开汇总，帮别人选模型；N 卡会带上测速时显卡的功耗和温度；模型没能启动时发送原因的类别；你对模型点的「够用、勉强、不行」和用途也一起发送。不发送对话内容、文件名、用户名和账号。</span>
+        <span className="lm-small lm-muted lm-grow">默认开启，关掉后不再发送。模型第一次启动后会测一次速，结果连同这台电脑的配置（芯片和显卡型号、内存和显存大小、Windows 上内存的代数、频率和条数、系统类型）匿名发到 bdmx.ai 并公开汇总，帮别人选模型；N 卡会带上测速时显卡的功耗和温度；模型没能启动时发送原因的类别；你对模型点的「够用、勉强、不行」和用途也一起发送。不发送对话内容、文件名、用户名和账号。</span>
         <div className="lm-full"><SharePreview /></div>
       </div>
       {state.settings.showUncensored ? (

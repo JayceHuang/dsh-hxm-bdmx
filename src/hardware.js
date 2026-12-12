@@ -174,8 +174,32 @@ async function otherGpu() {
   return names.code === 0 ? pickAdapter(names.stdout) : null
 }
 
+/** SMBIOS memory type codes, as Win32_PhysicalMemory reports them. */
+const RAM_TYPES = { 24: 'DDR3', 26: 'DDR4', 29: 'LPDDR3', 30: 'LPDDR4', 34: 'DDR5', 35: 'LPDDR5' }
+
 /**
- * @returns {Promise<{os:string, arch:string, cpu:string, ramBytes:number, gpu:{kind:'apple'|'nvidia'|'other'|'none', name:string, vramBytes:number}, backend:'metal'|'vulkan'|'cpu'}>}
+ * Parse "type|configured MHz|rated MHz|bytes" lines, one per memory module: the generation, the speed it runs at and
+ * how many modules. A model that does not fit on the card runs partly from system memory, and how fast that is
+ * depends on these. Measured on Win10, 2026-12-12: two lines of "26|2667|2667|17179869184" (2 x 16 GB DDR4-2667).
+ */
+export function parseRam(text) {
+  const mods = String(text).split(/\r?\n/).map(l => /^(\d*)\|(\d*)\|(\d*)\|(\d*)\s*$/.exec(l.trim())).filter(Boolean)
+  if (!mods.length) return { type: '', mhz: 0, sticks: 0 }
+  // The slowest module sets the pace; a type is only named when every module agrees.
+  const types = [...new Set(mods.map(m => RAM_TYPES[Number(m[1])] || ''))]
+  const speeds = mods.map(m => Number(m[2]) || Number(m[3]) || 0).filter(n => n > 0 && n < 20000)
+  return { type: types.length === 1 ? types[0] : '', mhz: speeds.length ? Math.min(...speeds) : 0, sticks: Math.min(mods.length, 64) }
+}
+
+/** Memory modules of a Windows computer; empty elsewhere (Apple memory is known from the chip). */
+async function ramSpec() {
+  if (!isWin) return parseRam('')
+  const r = await runCapture('powershell', ['-NoProfile', '-Command', 'Get-CimInstance Win32_PhysicalMemory | ForEach-Object { "$($_.SMBIOSMemoryType)|$($_.ConfiguredClockSpeed)|$($_.Speed)|$($_.Capacity)" }'], { timeout: 15_000 })
+  return parseRam(r.code === 0 ? r.stdout : '')
+}
+
+/**
+ * @returns {Promise<{os:string, arch:string, cpu:string, ramBytes:number, gpu:{kind:'apple'|'nvidia'|'other'|'none', name:string, vramBytes:number}, backend:'metal'|'vulkan'|'cpu', ram?:{type:string, mhz:number, sticks:number}}>}
  */
 export async function detectHardware({ refresh = false } = {}) {
   if (cached && !refresh && Date.now() - cached.at < TTL) return cached.value
@@ -198,6 +222,7 @@ export async function detectHardware({ refresh = false } = {}) {
       const vramBytes = isCard(card) ? card.vramBytes : 0
       value = { os, arch, cpu, ramBytes, gpu: { kind: card ? 'other' : 'none', name: card?.name || '', vramBytes }, backend: isMac ? 'cpu' : 'vulkan' }
     }
+    value.ram = await ramSpec()
   }
   cached = { at: Date.now(), value }
   return value

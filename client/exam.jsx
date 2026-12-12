@@ -21,7 +21,7 @@ function Upload({ model, report, reload }) {
   return (
     <div className="lm-import">
       <p className="lm-small"><strong>确认上传到 bdmx.ai 吗？</strong>上传后会和别人的报告汇总，公开展示。</p>
-      <p className="lm-small lm-muted">会发送：电脑的芯片型号、内存、显卡型号和显存、操作系统；模型和版本；每道题的结果、用时，以及模型对这几道固定题目的回答原文，包括它写的那段小程序、动画和画。不会发送：你自己的任何对话、文件、文件名、用户名和账号。下面是将要发送的全部内容：</p>
+      <p className="lm-small lm-muted">会发送：电脑的芯片型号、内存大小（Windows 上还有代数、频率和条数）、显卡型号和显存、操作系统；模型和版本；每道题的结果、用时，以及模型对这几道固定题目的回答原文，包括它写的那段小程序、动画和画。不会发送：你自己的任何对话、文件、文件名、用户名和账号。下面是将要发送的全部内容：</p>
       <pre className="lm-log">{preview}</pre>
       <div className="lm-row">
         <Button small kind="primary" onClick={send}>确认上传</Button>

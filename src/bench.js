@@ -108,6 +108,8 @@ export function computerInfo(hw, battery = null) {
   return {
     os: label(hw.os, 20), arch: label(hw.arch, 20), cpu: label(hw.cpu),
     ramGB: Math.round(num(hw.ramBytes) / 1024 ** 3),
+    // Windows: memory generation, speed and module count. What spills off the card runs at the speed of system memory.
+    ramType: label(hw.ram?.type, 10), ramMHz: Math.round(num(hw.ram?.mhz)), ramSticks: Math.round(num(hw.ram?.sticks)),
     gpuKind: label(hw.gpu.kind, 20), gpu: label(hw.gpu.name),
     vramGB: Math.round(num(hw.gpu.vramBytes) / 1024 ** 3),
     // Apple: the same chip name comes with different GPU core counts and memory bandwidth.
