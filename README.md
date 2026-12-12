@@ -1,10 +1,10 @@
+> <img src="docs/images/group-qr.png" alt="bdmx 本地模型交流群微信二维码" width="150" align="right">
+>
 > **本地模型交流站 [bdmx.ai](https://bdmx.ai)，内有免费交流群。**
 >
-> 站里有本地模型资讯、部署教程，还能查你的电脑能跑什么模型。装插件、选模型、跑模型遇到问题，微信扫下面的二维码进 bdmx 交流群，大家一起交流。群是免费的。
+> 站里有本地模型资讯、部署教程，还能查你的电脑能跑什么模型。装插件、选模型、跑模型遇到问题，微信扫右边的二维码进 bdmx 交流群，大家一起交流。群是免费的。
 >
-> <img src="docs/images/group-qr.png" alt="bdmx 本地模型交流群微信二维码" width="240">
->
-> 微信群二维码 7 天会过期，扫不进去的话，打开 [bdmx.ai](https://bdmx.ai)，点右上角的「交流群」，那里的二维码是最新的。
+> 微信群二维码 7 天会过期，扫不进去的话，打开 [bdmx.ai](https://bdmx.ai)，点右上角的「交流群」，那里的二维码是最新的。<br clear="right">
 
 <div align="center">
 
