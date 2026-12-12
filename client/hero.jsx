@@ -26,7 +26,7 @@ const USES = [['write', '写作'], ['code', '编程'], ['translate', '翻译'], 
  * One question under the running model: is it good enough, and what for. Pressing an answer saves it at once; the
  * uses can be added or changed after. Shared anonymously with the speed results unless that is switched off.
  */
-function Feedback({ model, sharing, reload }) {
+function Feedback({ model, reload }) {
   const fb = model.feedback
   // One request at a time: a second press while the first is on its way would be built from the old answer.
   const [busy, setBusy] = React.useState(false)
@@ -47,7 +47,6 @@ function Feedback({ model, sharing, reload }) {
           {USES.map(([id, label]) => <Button key={id} small disabled={busy} kind={fb.uses.includes(id) ? 'primary' : 'ghost'} onClick={() => toggle(id)}>{label}</Button>)}
         </>
       ) : null}
-      <span className="lm-small lm-muted lm-full">{sharing ? '只记你点的按钮，和测速结果一样匿名上传，帮配置相同的人挑模型；可在设置里关闭埋点。' : '埋点已关闭，这个评价只存在这台电脑上。'}</span>
     </div>
   )
 }
@@ -106,7 +105,7 @@ function Running({ state, reload, goChat }) {
         </Callout>
       ) : null}
       {link.registered ? <p className="lm-small lm-muted">对话太长报错（CONTEXT_WINDOW_EXCEEDED）时：{HOW_TO_SHORTEN}。</p> : null}
-      {m ? <Feedback model={m} sharing={state.settings.shareBench !== false} reload={reload} /> : null}
+      {m ? <Feedback model={m} reload={reload} /> : null}
       {more ? (
         <section className="lm-fold-body">
           {m?.bench && !state.vramShort ? (

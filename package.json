@@ -1,8 +1,8 @@
 {
   "name": "dsh-hxm-bdmx",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "description": "DeepSeek Harness 本地模型：按你的电脑配置推荐能跑的模型，一键下载、启动，并接入 DSH 当默认模型。Windows / macOS / Linux。",
-  "updateNotes": "设置里的「分享测速」改名为「埋点」，默认开启，可以关闭；首页不再显示相关提示。",
+  "updateNotes": "页面右上角显示当前版本号；模型评价下面的说明文字去掉了。",
   "type": "module",
   "main": "src/host.js",
   "exports": {

@@ -112,6 +112,7 @@ function Page({ goChat }) {
               <h2>本地模型</h2>
               <p className="lm-muted">本地模型交流站 <a href="https://bdmx.ai" target="_blank" rel="noreferrer">bdmx.ai</a>，内有免费交流群。</p>
             </div>
+            <span className="lm-small lm-muted" title="插件版本">v{__LM_VERSION__}</span>
             {supported ? <Button className="lm-gear" onClick={() => setSettingsOpen(v => !v)}><GearIcon />设置</Button> : null}
           </header>
 
