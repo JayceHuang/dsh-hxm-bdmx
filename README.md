@@ -2,7 +2,7 @@
 >
 > ### 本地模型交流站 [bdmx.ai](https://bdmx.ai)，扫码入群交流
 >
-> 二维码过期了，去 [bdmx.ai](https://bdmx.ai) 查看最新的码。<br clear="right">
+> 如果二维码过期了，就去 [bdmx.ai](https://bdmx.ai) 查看最新的码。<br clear="right">
 
 <div align="center">
 
