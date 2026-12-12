@@ -440,7 +440,7 @@ export class Desk {
     if (patch.onlineCatalog !== undefined) { next.onlineCatalog = Boolean(patch.onlineCatalog); this.staleCatalog() }
     // Consent is a plain yes or no: anything else ("false", 1, an object) is refused instead of read as a yes.
     if (patch.shareBench !== undefined) {
-      if (typeof patch.shareBench !== 'boolean') throw badRequest('分享开关只能是开或关')
+      if (typeof patch.shareBench !== 'boolean') throw badRequest('埋点开关只能是开或关')
       await setSharing(this, patch.shareBench)
     }
     return this.store.update(next)

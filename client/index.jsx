@@ -6,7 +6,7 @@ import { SystemCheck } from './checkup.jsx'
 import { JobProgress } from './models.jsx'
 import { ModelPicker } from './picker.jsx'
 import { Settings } from './settings.jsx'
-import { Links, ShareNotice } from './share.jsx'
+import { Links } from './share.jsx'
 import css from './styles.css'
 import { attempt, Button, Card, Toaster, toast } from './ui.jsx'
 import { UpdateNotice } from './update.jsx'
@@ -116,7 +116,6 @@ function Page({ goChat }) {
           </header>
 
           {supported ? <UpdateNotice /> : null}
-          {supported && state ? <ShareNotice state={state} reload={reload} openSettings={() => setSettingsOpen(true)} /> : null}
           {staleHost ? <Callout tone="warn" title="插件更新了，重启 DeepSeek Harness 后才完整生效">现在看到的是新页面，但后台还是旧版本，部分新功能暂时用不了。完全退出 DeepSeek Harness 再打开就好，正在运行的模型会自动重新启动。</Callout> : null}
           {error ? (
             <div className="lm-row lm-wrap lm-stale">

@@ -39,9 +39,9 @@ export function Settings({ state, reload, onClose }) {
         <span className="lm-small lm-muted">每隔几小时从 bdmx.ai 读一次最新的模型列表，有新模型不用重装插件。只是读取，不发送这台电脑的任何信息。{state.catalog?.issuedAt ? `当前列表更新于 ${new Date(state.catalog.issuedAt).toLocaleDateString()}。` : '现在用的是插件自带的列表。'}</span>
       </label>
       <div className="lm-row lm-wrap lm-top">
-        <span className="lm-label">分享测速</span>
-        <input type="checkbox" checked={state.settings.shareBench !== false} onChange={e => attempt(() => post('settings', { shareBench: e.target.checked }), e.target.checked ? '已开启分享' : '已关闭，不再发送').then(reload)} />
-        <span className="lm-small lm-muted lm-grow">默认开启，关掉后不再发送。模型第一次启动后会测一次速，结果连同这台电脑的配置（芯片和显卡型号、内存和显存大小、Windows 上内存的代数、频率和条数、系统类型）匿名发到 bdmx.ai 并公开汇总，帮别人选模型；N 卡会带上测速时显卡的功耗和温度；模型没能启动时发送原因的类别；你对模型点的「够用、勉强、不行」和用途也一起发送。不发送对话内容、文件名、用户名和账号。</span>
+        <span className="lm-label">埋点</span>
+        <input type="checkbox" checked={state.settings.shareBench !== false} onChange={e => attempt(() => post('settings', { shareBench: e.target.checked }), e.target.checked ? '已开启埋点' : '已关闭埋点，不再发送').then(reload)} />
+        <span className="lm-small lm-muted lm-grow">默认开启，关掉就是关闭埋点，之后不再发送。埋点是为了收集本地模型和硬件配置的兼容信息，方便我们跟踪和修复 bug。具体是：模型第一次启动后会测一次速，结果连同这台电脑的配置（芯片和显卡型号、内存和显存大小、Windows 上内存的代数、频率和条数、系统类型）匿名发到 bdmx.ai 并公开汇总，帮别人选模型；N 卡会带上测速时显卡的功耗和温度；模型没能启动时发送原因的类别；你对模型点的「够用、勉强、不行」和用途也一起发送。不发送对话内容、文件名、用户名和账号。</span>
         <div className="lm-full"><SharePreview /></div>
       </div>
       {state.settings.showUncensored ? (

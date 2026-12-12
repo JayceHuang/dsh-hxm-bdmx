@@ -47,7 +47,7 @@ function Feedback({ model, sharing, reload }) {
           {USES.map(([id, label]) => <Button key={id} small disabled={busy} kind={fb.uses.includes(id) ? 'primary' : 'ghost'} onClick={() => toggle(id)}>{label}</Button>)}
         </>
       ) : null}
-      <span className="lm-small lm-muted lm-full">{sharing ? '只记你点的按钮，和测速结果一样匿名分享，帮配置相同的人挑模型；可在设置里关闭分享。' : '分享已关闭，这个评价只存在这台电脑上。'}</span>
+      <span className="lm-small lm-muted lm-full">{sharing ? '只记你点的按钮，和测速结果一样匿名上传，帮配置相同的人挑模型；可在设置里关闭埋点。' : '埋点已关闭，这个评价只存在这台电脑上。'}</span>
     </div>
   )
 }
