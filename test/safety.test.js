@@ -170,3 +170,20 @@ test('requests are checked on DSH 0.2 (requestRejection) and on DSH 0.3 (the adm
   assert.match(rejectionMessage(403), /这台电脑上/)
   assert.match(rejectionMessage(503), /重试/)
 })
+
+test('the package says it runs on the DSH versions it was made to run on', async () => {
+  // DSH reads engines.dsh before installing or loading a plugin (dsh-app-boot/src/plugin-compatibility.ts in
+  // 0.3.0-rc.1: semver.satisfies with includePrerelease). 0.1.6 ran on 0.3.0-rc.1 but still said "<0.3.0", which
+  // 0.3.0 itself does not satisfy. Checked against DSH's own semver on 2026-12-13: this range accepts 0.2.2-rc.5,
+  // 0.3.0-rc.1 and 0.3.0. The bounds are spelled out here so that changing them is a decision, not an accident.
+  const { readFile } = await import('node:fs/promises')
+  const range = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8')).engines.dsh
+  const m = /^>=(\d+)\.(\d+)\.(\d+)(?:-[\w.]+)? <(\d+)\.(\d+)\.(\d+)$/.exec(range)
+  assert.ok(m, `engines.dsh is a simple from-to range: ${range}`)
+  const [lowMinor, highMinor] = [Number(m[2]), Number(m[5])]
+  assert.equal(m[1], '0')
+  assert.equal(m[4], '0')
+  assert.ok(lowMinor <= 2, '0.2.x, the current release, is in')
+  assert.ok(highMinor >= 4, '0.3.x is in, including 0.3.0 itself')
+  assert.equal(highMinor, 4, 'not promised for 0.4 and later, which nobody has run it on')
+})
