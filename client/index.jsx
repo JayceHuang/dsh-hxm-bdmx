@@ -46,7 +46,7 @@ function Tabs({ tab, onChange }) {
   return (
     <div className="lm-tabs" role="tablist">
       {[['official', '官方版'], ['uncensored', '去拒答版']].map(([key, name]) => (
-        <button key={key} type="button" role="tab" aria-selected={tab === key} className={`${tab === key ? 'is-on' : ''}${key === 'uncensored' ? ' is-unc' : ''}`} onClick={() => onChange(key)}>{name}</button>
+        <button key={key} type="button" role="tab" aria-selected={tab === key} className={[tab === key ? 'is-on' : '', key === 'uncensored' ? 'is-unc' : ''].filter(Boolean).join(' ')} onClick={() => onChange(key)}>{name}</button>
       ))}
     </div>
   )
@@ -158,7 +158,7 @@ function Page({ goChat }) {
           {supported && !needIntro && models.length ? <ModelPicker state={state} models={models} pick={pick} busy={busy} reload={reload} onStart={start} /> : null}
           {/* The switch is off but one is installed, so the explanation page with its button never shows: say that there are more. */}
           {supported && tab === 'uncensored' && models.length && !state.settings.showUncensored && state.hiddenUncensored > 0 ? (
-            <p className="lm-small lm-muted">这里只列出了已经下载的。还有 {state.hiddenUncensored} 个去拒答版没有显示，<button type="button" className="lm-link" onClick={() => attempt(() => post('settings', { showUncensored: true })).then(reload)}>全部显示</button></p>
+            <p className="lm-small lm-muted">这里只列出了已经下载的。还有 {state.hiddenUncensored} 个去拒答版没有显示，<button type="button" className="lm-link" onClick={() => attempt(() => post('settings', { showUncensored: true })).then(reload)}>全部显示</button>。</p>
           ) : null}
 
           {state.jobs.filter(j => j.key === 'runtime').slice(0, 1).map(j => <JobProgress key={j.id} job={j} onChanged={reload} />)}
