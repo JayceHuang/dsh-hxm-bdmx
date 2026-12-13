@@ -5,6 +5,8 @@ import { dirname } from 'node:path'
 export const DEFAULT_STATE = {
   port: 18080,
   thinking: false,
+  /** Minutes without a request before the model is unloaded to give its memory back (it loads again on the next message). 0: never. */
+  idleMinutes: 15,
   /** Make the local model DSH's default model when it starts. */
   makeDefault: true,
   /** List the community "uncensored" (abliterated) builds. Off by default. */

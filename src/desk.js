@@ -19,6 +19,7 @@ import { dataRoot, layout } from './paths.js'
 import { mergeCatalog, RemoteCatalog } from './remote.js'
 import { installedServer, installRuntime, RUNTIME_BUILD, systemSupport } from './runtime.js'
 import { ModelServer, serverArgs, vcRuntimeError } from './server.js'
+import { cleanIdle } from './sleep.js'
 import { Store } from './store.js'
 import { checkUpdate } from './update.js'
 
@@ -351,7 +352,7 @@ export class Desk {
       const makeDefault = opts.makeDefault ?? settings.makeDefault
       const gpuLayers = hw.gpu.kind !== 'apple' && !hasCard(hw) ? 'none' : fit.level === 'slow' || fit.split ? 'auto' : 'all'
       // The port in settings is a preference: when another program holds it, the server takes the next free one.
-      const args = layers => port => serverArgs({ modelPath: this.lib.fileDest(m, m.files[0]), alias: m.id, port, context: fit.context, gpuLayers: layers, thinking: settings.thinking, apiKey: settings.apiKey })
+      const args = layers => port => serverArgs({ modelPath: this.lib.fileDest(m, m.files[0]), alias: m.id, port, context: fit.context, gpuLayers: layers, thinking: settings.thinking, apiKey: settings.apiKey, idleMinutes: settings.idleMinutes })
       // Our route stays in DSH while the model loads (after a DSH restart, or when switching models): a message sent
       // meanwhile fails on this computer instead of silently going to a cloud model.
       cancelMeasure(this) // a speed run on the model being replaced gives the server back first
@@ -433,6 +434,7 @@ export class Desk {
       next.port = port
     }
     if (patch.thinking !== undefined) next.thinking = Boolean(patch.thinking)
+    if (patch.idleMinutes !== undefined && (next.idleMinutes = cleanIdle(patch.idleMinutes)) === null) throw badRequest('空闲休息的时间不在可选范围里')
     if (patch.makeDefault !== undefined) next.makeDefault = Boolean(patch.makeDefault)
     if (patch.showUncensored !== undefined) next.showUncensored = Boolean(patch.showUncensored)
     if (patch.ownSources !== undefined) next.ownSources = parseSources(patch.ownSources)

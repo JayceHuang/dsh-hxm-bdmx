@@ -5,6 +5,9 @@ import { SharePreview } from './share.jsx'
 import { UpdateSetting } from './update.jsx'
 import { attempt, Button, Card } from './ui.jsx'
 
+/** Minutes without a message before the model rests (the host accepts exactly these). */
+const IDLE = [[10, '10 分钟'], [15, '15 分钟'], [30, '30 分钟'], [60, '1 小时'], [120, '2 小时'], [0, '从不']]
+
 export function Settings({ state, reload, onClose }) {
   const [port, setPort] = React.useState(String(state.settings.port))
   const [log, setLog] = React.useState(null)
@@ -27,6 +30,13 @@ export function Settings({ state, reload, onClose }) {
         <span className="lm-label">思考模式</span>
         <input type="checkbox" checked={state.settings.thinking} onChange={e => save({ thinking: e.target.checked })} />
         <span className="lm-small lm-muted">打开后模型会先想一想再回答，复杂问题更靠谱，但每次要多等一会儿。</span>
+      </label>
+      <label className="lm-row lm-wrap">
+        <span className="lm-label">空闲休息</span>
+        <select className="lm-idle" value={String(state.settings.idleMinutes ?? 15)} onChange={e => save({ idleMinutes: Number(e.target.value) })}>
+          {IDLE.map(([v, name]) => <option key={v} value={v}>{name}</option>)}
+        </select>
+        <span className="lm-small lm-muted">这么久没用，模型会自己把占着的内存和显存让出来，电脑不用一直扛着它。下次发消息时自动重新加载，第一条回复要多等几秒到几十秒，不用回这个页面点任何东西。选「从不」就一直占着内存，随时秒回。</span>
       </label>
       <label className="lm-row lm-wrap">
         <span className="lm-label">默认模型</span>

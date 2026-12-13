@@ -53,7 +53,11 @@
 .lm-warn { color: var(--warn); }
 .lm-label { width: 72px; flex: none; color: var(--ink2); }
 .lm-port { width: 100px; }
+.lm-star { color: #e3a008; vertical-align: -1px; }
+.lm-idle { font: inherit; font-size: 13px; padding: 4px 6px; border: 1px solid var(--line-strong); border-radius: var(--r-sm); background: transparent; color: inherit; }
 .lm-sources { min-width: 260px; font: inherit; font-size: 13px; padding: 6px 8px; border: 1px solid var(--line-strong); border-radius: var(--r-sm); background: transparent; color: inherit; }
+.lm-need { width: 100%; resize: vertical; min-height: 96px; }
+.lm-wechat { width: 220px; }
 .lm-top { align-items: flex-start; }
 .lm-full { flex-basis: 100%; }
 .lm-hw { font-size: 15px; font-weight: 500; }

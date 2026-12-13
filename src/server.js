@@ -6,6 +6,7 @@ import { createServer } from 'node:net'
 import { setPriority } from 'node:os'
 import { dirname, join } from 'node:path'
 import { runCapture } from './paths.js'
+import { idleArgs, restIn } from './sleep.js'
 
 const LOAD_TIMEOUT_MS = 10 * 60_000
 const sleep = ms => new Promise(r => setTimeout(r, ms))
@@ -72,7 +73,7 @@ export async function health(port) {
  * gpuLayers: 'all' offloads every layer (model fits in GPU memory), 'auto' lets llama.cpp split between GPU and RAM,
  * 'none' runs on the CPU.
  */
-export function serverArgs({ modelPath, alias, port, context, gpuLayers, thinking, apiKey }) {
+export function serverArgs({ modelPath, alias, port, context, gpuLayers, thinking, apiKey, idleMinutes }) {
   const args = [
     '--host', '127.0.0.1', '--port', String(port),
     // llama-server answers any web page (CORS *): a key keeps pages in the browser from using the model.
@@ -87,6 +88,7 @@ export function serverArgs({ modelPath, alias, port, context, gpuLayers, thinkin
   if (gpuLayers === 'none') args.push('-ngl', '0')
   // b12973 warns that enable_thinking through --chat-template-kwargs is deprecated; --reasoning is its replacement.
   if (!thinking) args.push('--reasoning', 'off')
+  args.push(...idleArgs(idleMinutes))
   return args
 }
 
@@ -183,6 +185,8 @@ export class ModelServer {
         for (const line of lines) {
           const hit = overflowIn(line)
           if (hit) { try { this.onOverflow?.({ modelId: o.modelId, ...hit }) } catch {} }
+          const rest = restIn(line)
+          if (rest && this.child === child && this.info) this.info.rest = rest
         }
       }
     }

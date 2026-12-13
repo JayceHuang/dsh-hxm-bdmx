@@ -359,3 +359,25 @@ test('memory modules: generation, running speed and count, as read on Windows', 
   const mac = computerInfo({ ...pc, ram: undefined })
   assert.deepEqual([mac.ramType, mac.ramMHz, mac.ramSticks], ['', 0, 0])
 })
+
+test('Qwen3.5 2B is listed but recommended only where nothing else can run', () => {
+  const two = catalog.find(m => m.id === 'qwen3.5-2b-q4')
+  const twoUnc = catalog.find(m => m.id === 'qwen3.5-2b-unc')
+  assert.ok(two.chatOnly && twoUnc.chatOnly && twoUnc.uncensored)
+  // An 8 GB MacBook runs 2B smoothly and 4B only just: 4B stays the pick, it can do the work (measured 2026-12-13:
+  // asked to write a short text and save it, 4B did, 2B asked the request back or answered without saving).
+  const m8 = rankCatalog(catalog, mac(8))
+  assert.equal(m8.rows.find(r => r.id === 'qwen3.5-2b-q4').fit.level, 'smooth')
+  assert.equal(m8.recommended, 'qwen3.5-4b-q4')
+  assert.equal(m8.recommendedUncensored, 'qwen3.5-4b-unc')
+  // CPU only: the lightest of the models that can do the work, not 2B.
+  assert.equal(rankCatalog(catalog, { ramBytes: 32 * G, gpu: { kind: 'none' } }).recommended, 'qwen3.5-4b-q4')
+  // Where 4B cannot run at all, 2B is better than nothing.
+  const tiny = rankCatalog(catalog, { ramBytes: 6 * G, gpu: { kind: 'none' } })
+  assert.equal(tiny.rows.find(r => r.id === 'qwen3.5-4b-q4').fit.level, 'no')
+  assert.equal(tiny.recommended, 'qwen3.5-2b-q4')
+  assert.equal(tiny.recommendedUncensored, 'qwen3.5-2b-unc')
+  // The memory figures as llama.cpp b12973 reports them for this file (-v, 65536 context): KV 768 MiB, state 19.27 MiB.
+  assert.equal(two.kvBytesPerToken * 65536, 768 * 1024 * 1024)
+  assert.equal(two.fixedStateBytes, 18 * 1024 * 1024 + 1327104)
+})

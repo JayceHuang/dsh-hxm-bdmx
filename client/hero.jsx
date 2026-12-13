@@ -86,15 +86,18 @@ function Running({ state, reload, goChat }) {
     : state.vramShort ? '只在这台电脑上运行，对话内容不会发到网上' // the measured speed does not hold on a crowded card
     : m?.bench ? `每秒写约 ${Math.round(m.bench.charsPerSec)} 个字 · 只在这台电脑上运行`
       : state.measuring === server.modelId ? '正在测速，十几秒后显示' : '只在这台电脑上运行，对话内容不会发到网上'
+  // Resting: unloaded after a while without a message; waking: being read back in for one that came (src/sleep.js).
+  const rest = link.registered && (server.rest === 'resting' || server.rest === 'waking') ? server.rest : null
   return (
     <>
       <section className="lm-runbar">
         <ModelMark model={m || { id: server.modelId }} families={state.families} large />
         <div className="lm-grow">
-          <strong>正在运行：{m?.name || server.modelId}</strong>
-          <p className="lm-small lm-muted">{sub}</p>
+          <strong>{rest === 'resting' ? '休息中' : rest === 'waking' ? '正在唤醒' : '正在运行'}：{m?.name || server.modelId}</strong>
+          <p className="lm-small lm-muted">{rest === 'resting' ? '有一阵没用了，模型先把内存让了出来。直接去发消息就会自动唤醒，第一条回复要多等一会儿。' : rest === 'waking' ? '正在把模型重新读进内存，稍等一会儿就好。' : sub}</p>
         </div>
         {link.registered ? <Button kind="primary" onClick={() => goChat()}>去对话</Button> : null}
+        {rest === 'resting' ? <Button onClick={() => attempt(() => post('model/wake'), '正在唤醒，稍等一会儿就好').then(() => setTimeout(reload, 800))}>现在唤醒</Button> : null}
         <Button onClick={() => setExam(v => !v)}>{m?.report ? `体检 ${m.report.passed}/${m.report.total}` : '体检'}</Button>
         <Button onClick={() => attempt(() => post('model/stop'), '已停止，DSH 换回了原来的模型').then(reload)}>停止</Button>
         <button type="button" className="lm-link" aria-expanded={more} onClick={() => setMore(v => !v)}>{more ? '收起' : '详情'}</button>

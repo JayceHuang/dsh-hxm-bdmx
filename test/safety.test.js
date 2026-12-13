@@ -142,3 +142,31 @@ test('import checks the user file even when a blob with that hash is already cac
   assert.equal(await adoptFile(file, { blobsDir: blobs, sha256s: [sha], size: body.length, signal }), null)
   await rm(dir, { recursive: true, force: true })
 })
+
+test('requests are checked on DSH 0.2 (requestRejection) and on DSH 0.3 (the admitted owner), and refused when neither exists', async () => {
+  const { requestRejection, rejectionMessage } = await import('../src/host.js')
+  const ctx = connection => ({ get: name => (name === 'connection' ? connection : null) })
+  const req = { headers: { host: '127.0.0.1:3098' } }
+  const owner = { principal: { kind: 'owner' }, signal: { aborted: false } }
+  // DSH 0.2.2: the old method decides, whatever else is passed.
+  let seen
+  assert.equal(requestRejection(ctx({ requestRejection: (r) => { seen = r; return undefined } }), req), undefined)
+  assert.deepEqual(seen, { headers: req.headers })
+  assert.equal(requestRejection(ctx({ requestRejection: () => 401 }), req, owner), 401)
+  // A DSH with both: passing the old check is not enough for someone who is not the owner.
+  assert.equal(requestRejection(ctx({ requestRejection: () => undefined }), req, { principal: { kind: 'share-viewer' }, signal: { aborted: false } }), 403)
+  assert.equal(requestRejection(ctx({ requestRejection: () => undefined }), req, owner), undefined)
+  // DSH 0.3.0-rc.1 (2026-12-13): the method is gone (only admit() is left, which we must not call), the web server
+  // passes the admitted peer. Before this fix every request got 403 and the page said 未授权.
+  const v3 = ctx({ admit: () => { throw new Error('cannot get property "connection.authentication" without inject') } })
+  assert.equal(requestRejection(v3, req, owner), undefined)
+  assert.equal(requestRejection(v3, req, { principal: { kind: 'remote' }, signal: { aborted: false } }), 403, 'only the owner')
+  assert.equal(requestRejection(v3, req, { principal: { kind: 'owner' }, signal: { aborted: true } }), 401, 'a login that has ended')
+  assert.equal(requestRejection(v3, req, {}), 403)
+  // Nobody checked the request: refused.
+  assert.equal(requestRejection(v3, req), 401)
+  assert.equal(requestRejection(ctx(null), req), 401)
+  assert.match(rejectionMessage(401), /登录状态过期/)
+  assert.match(rejectionMessage(403), /这台电脑上/)
+  assert.match(rejectionMessage(503), /重试/)
+})

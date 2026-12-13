@@ -1,8 +1,8 @@
 {
   "name": "dsh-hxm-bdmx",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "description": "DeepSeek Harness 本地模型：按你的电脑配置推荐能跑的模型，一键下载、启动，并接入 DSH 当默认模型。Windows / macOS / Linux。",
-  "updateNotes": "页面右上角显示当前版本号；模型评价下面的说明文字去掉了。",
+  "updateNotes": "支持 DeepSeek Harness 0.3.0。新增最小的千问 3.5 · 2B（1.2G，只适合聊天问答）。模型闲置 15 分钟会自己把内存和显存让出来，发消息时自动唤醒（时间可在设置里改）。新增「提建议」（插件页面右上角；用本地模型聊天时，输入框里也有）：想要什么功能、哪里不好用，可以直接写给我们。",
   "type": "module",
   "main": "src/host.js",
   "exports": {

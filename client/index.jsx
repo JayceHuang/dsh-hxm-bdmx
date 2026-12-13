@@ -7,6 +7,8 @@ import { JobProgress } from './models.jsx'
 import { ModelPicker } from './picker.jsx'
 import { Settings } from './settings.jsx'
 import { Links } from './share.jsx'
+import { ChatResting } from './resting.jsx'
+import { ChatSuggest, onSuggestRequest, requestSuggest, Suggest, takeSuggestRequest } from './suggest.jsx'
 import css from './styles.css'
 import { attempt, Button, Card, Toaster, toast } from './ui.jsx'
 import { UpdateNotice } from './update.jsx'
@@ -56,12 +58,23 @@ function UncensoredIntro({ reload }) {
     <Card title="去拒答版是什么">
       <p className="lm-muted">它们是社区作者在千问官方模型上修改出来的版本，去掉了「拒绝回答」的限制，俗称越狱版。大小和对应的官方版差不多。</p>
       <Callout tone="warn" title="用之前要知道">
-        可能生成不当内容，用在什么场合请自己把关。它们只能从海外的 Hugging Face 下载，国内网络可能很慢。5 个版本里我们只实测过最小的那个，其余的只核对过文件。
+        可能生成不当内容，用在什么场合请自己把关。它们只能从海外的 Hugging Face 下载，国内网络可能很慢。6 个版本里我们只实测过最小的两个（4B 和 2B），其余的只核对过文件。
       </Callout>
       <div className="lm-row">
         <Button kind="primary" onClick={() => attempt(() => post('settings', { showUncensored: true })).then(reload)}>我了解了，显示去拒答版</Button>
       </div>
     </Card>
+  )
+}
+
+/** Where the code lives. Asking for a star is the one thing a happy user can do for an open-source plugin. */
+const SOURCE_URL = 'https://github.com/JayceHuang/dsh-hxm-bdmx'
+
+function StarIcon() {
+  return (
+    <svg className="lm-star" width="13" height="13" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+      <path d="M8 1.3l2 4.3 4.7.6-3.5 3.2.9 4.6L8 11.7l-4.1 2.3.9-4.6L1.3 6.2 6 5.6z" />
+    </svg>
   )
 }
 
@@ -77,6 +90,9 @@ function GearIcon() {
 function Page({ goChat }) {
   const { state, error, reload, busy } = useDeskState()
   const [settingsOpen, setSettingsOpen] = React.useState(false)
+  // Open at once when the page was reached through the 提建议 entry in the chat's input box.
+  const [suggestOpen, setSuggestOpen] = React.useState(takeSuggestRequest)
+  React.useEffect(() => onSuggestRequest(() => { takeSuggestRequest(); setSuggestOpen(true) }), [])
   const [tab, setTab] = React.useState(readTab)
   const changeTab = (next) => {
     setTab(next)
@@ -110,12 +126,15 @@ function Page({ goChat }) {
           <header className="lm-row lm-wrap">
             <div className="lm-grow">
               <h2>本地模型</h2>
-              <p className="lm-muted">本地模型交流站 <a href="https://bdmx.ai" target="_blank" rel="noreferrer">bdmx.ai</a>，内有免费交流群。</p>
+              <p className="lm-muted">本地模型交流站 <a href="https://bdmx.ai" target="_blank" rel="noreferrer">bdmx.ai</a>，内有免费交流群。插件已开源，<a href={SOURCE_URL} target="_blank" rel="noreferrer">源码在 GitHub</a>，好用就点个 <StarIcon /> 支持一下。</p>
             </div>
             <span className="lm-small lm-muted" title="插件版本">v{__LM_VERSION__}</span>
+            {/* Shown on an unsupported computer too: those users have the most to say. */}
+            <Button className="lm-gear" onClick={() => setSuggestOpen(v => !v)}>提建议</Button>
             {supported ? <Button className="lm-gear" onClick={() => setSettingsOpen(v => !v)}><GearIcon />设置</Button> : null}
           </header>
 
+          {suggestOpen ? <Suggest onClose={() => setSuggestOpen(false)} /> : null}
           {supported ? <UpdateNotice /> : null}
           {staleHost ? <Callout tone="warn" title="插件更新了，重启 DeepSeek Harness 后才完整生效">现在看到的是新页面，但后台还是旧版本，部分新功能暂时用不了。完全退出 DeepSeek Harness 再打开就好，正在运行的模型会自动重新启动。</Callout> : null}
           {error ? (
@@ -134,7 +153,7 @@ function Page({ goChat }) {
 
           {supported ? <Tabs tab={tab} onChange={changeTab} /> : null}
           {supported && needIntro ? <UncensoredIntro reload={reload} /> : null}
-          {supported && tab === 'uncensored' && models.length ? <p className="lm-small lm-warn">去拒答版由社区作者修改，可能生成不当内容，只能从海外下载。除了最小的那个，其余我们还没有实测过。</p> : null}
+          {supported && tab === 'uncensored' && models.length ? <p className="lm-small lm-warn">去拒答版由社区作者修改，可能生成不当内容，只能从海外下载。除了最小的两个（4B 和 2B），其余我们还没有实测过。</p> : null}
           {supported && tab === 'official' && ideal && state.recommended && ideal.id !== state.recommended ? <p className="lm-small lm-warn">按内存这台电脑能用更好的「{ideal.name}」，但硬盘放不下，所以先推荐了小一号的。腾出空间后在「查看详情」里重新检测。</p> : null}
           {supported && !needIntro && models.length ? <ModelPicker state={state} models={models} pick={pick} busy={busy} reload={reload} onStart={start} /> : null}
 
@@ -178,4 +197,16 @@ export function apply(ctx) {
     order: 7,
     label: () => '本地模型',
   }, PanelIcon)), 'dsh-hxm-bdmx: sidebar entry')
+  // A way to reach us from the chat, in the input box left of the model picker, while the conversation uses the local
+  // model. A DSH without this slot never calls back, and one without the model directory shows nothing: the button
+  // on the plugin page is there either way.
+  const openSuggest = () => {
+    requestSuggest()
+    try { ctx.get('layout')?.selectPanel?.(PANEL_ID) } catch { toast('点左边的「本地模型」，再点右上角的「提建议」') }
+  }
+  const directoryOf = (sessionId) => {
+    try { return ctx.get('modelDirectories')?.directoryFor?.(sessionId) || null } catch { return null }
+  }
+  const Entry = ({ sessionId }) => <><ChatResting sessionId={sessionId} directoryOf={directoryOf} /><ChatSuggest sessionId={sessionId} directoryOf={directoryOf} onOpen={openSuggest} /></>
+  ctx.effect(() => ctx.slots.inject('conversation.input.right', () => ctx.slots.register({ name: 'conversation.input.right', id: `${PANEL_ID}-suggest` }, Entry)), 'dsh-hxm-bdmx: chat entries')
 }
