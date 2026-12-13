@@ -183,6 +183,8 @@ export class Desk {
       links: settings.onlineCatalog !== false ? this.remote.payload?.links || [] : [],
       families: { ...loadFamilies(), ...(settings.onlineCatalog !== false ? this.remote.payload?.families : null) },
       measuring: this.benchRun?.modelId || null,
+      // Uncensored builds kept off the page because the switch is off (an installed one is listed either way).
+      hiddenUncensored: this.lib.catalog.filter(m => m.uncensored).length - models.filter(m => m.uncensored).length,
       // An unsupported computer gets no recommendation: nothing here can start on it.
       recommended: support.ok ? ranked.recommended : null,
       recommendedUncensored: support.ok && settings.showUncensored ? ranked.recommendedUncensored : null,

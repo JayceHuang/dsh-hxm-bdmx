@@ -261,6 +261,9 @@ body[data-ds-dark-theme] .lm-root { --st-good: #0aac23; --st-warn: #fbb315; --st
 .lm-tabs { display: inline-flex; align-self: flex-start; gap: 2px; padding: 2px; border-radius: 999px; background: var(--hover); }
 .lm-tabs button { font: inherit; font-size: 13px; padding: 3px 14px; border: 0; border-radius: 999px; background: transparent; color: var(--ink2); cursor: pointer; }
 .lm-tabs button.is-on { background: var(--card); color: var(--ink); font-weight: 600; box-shadow: 0 0 0 1px var(--line); }
+/* The community builds: the same colour as the warning line under the tabs, so the two read as one. */
+.lm-tabs button.is-unc { color: var(--warn); }
+.lm-tabs button.is-unc.is-on { color: var(--warn); box-shadow: 0 0 0 1px var(--warn); }
 
 /* ---- minimal layout: a line for the computer, a bar for the running model, a list to choose from ---- */
 .lm-gear { gap: 6px; border-color: var(--line-strong); font-weight: 500; }

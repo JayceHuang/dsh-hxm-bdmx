@@ -185,3 +185,28 @@ test('nothing new starts while DSH is closing', async () => {
     assert.throws(() => desk.startModel(A), /正在关闭/)
   })
 })
+
+test('the page is told how many uncensored builds the switch keeps off it', async () => {
+  const { mkdtemp: tmp, rm: remove } = await import('node:fs/promises')
+  const { tmpdir: tmpRoot } = await import('node:os')
+  const path = await import('node:path')
+  const dir = await tmp(path.join(tmpRoot(), 'lm-hidden-'))
+  process.env.LOCAL_MODEL_HOME = dir
+  const { Desk } = await import('../src/desk.js')
+  try {
+    const desk = new Desk({ get: () => null })
+    await desk.store.update({ onlineCatalog: false }) // the bundled list only, nothing fetched
+    const all = desk.lib.catalog.filter(m => m.uncensored).length
+    assert.ok(all >= 6)
+    let st = await desk.state()
+    assert.equal(st.hiddenUncensored, all, 'switch off, none installed: all of them are hidden')
+    assert.equal(st.models.filter(m => m.uncensored).length, 0)
+    await desk.updateSettings({ showUncensored: true })
+    st = await desk.state()
+    assert.equal(st.hiddenUncensored, 0)
+    assert.equal(st.models.filter(m => m.uncensored).length, all)
+  } finally {
+    delete process.env.LOCAL_MODEL_HOME
+    await remove(dir, { recursive: true, force: true })
+  }
+})
