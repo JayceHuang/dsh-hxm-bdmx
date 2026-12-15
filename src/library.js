@@ -6,6 +6,8 @@ import { readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises
 import { basename, join } from 'node:path'
 import { adoptFile, blobPath, ensureBlob, hashFile, modelSources, placeBlob } from './download.js'
 import { PLUGIN_DIR } from './paths.js'
+import { buildCost, ensureBuiltBlob } from './patch.js'
+import { ensureSplitBlob, splitRemaining } from './split.js'
 import { validModel } from './remote.js'
 
 export function loadCatalog() {
@@ -20,6 +22,10 @@ export function loadFamilies() {
 async function statOf(file) {
   try { return await stat(file) } catch { return null }
 }
+
+// Small uncensored builds that are not patches (the 2 GB exception in src/remote.js) come whole from Hugging Face,
+// which is throttled per connection in China, so they are fetched as many ranges in parallel.
+const isSplit = (m, f) => m.uncensored && !f.base
 
 export class Library {
   constructor(paths, catalog = loadCatalog()) {
@@ -76,19 +82,41 @@ export class Library {
     return out
   }
 
-  /** Bytes not yet in the blob store (for display). */
+  /** Bytes not yet in the blob store (for display). A file built from an official one counts what it fetches. */
   async missingBytes(m) {
     let n = 0
-    for (const f of m.files) if (!existsSync(blobPath(this.paths.blobs, f.sha256))) n += f.size
+    for (const f of m.files) {
+      if (existsSync(blobPath(this.paths.blobs, f.sha256))) continue
+      n += f.base ? (await buildCost(this.paths.blobs, f, { partial: false })).fetch : f.size
+    }
     return n
   }
 
-  /** Bytes the download still has to write, counting partial files already on disk. */
+  /** Bytes the download still has to fetch, counting partial files already on disk. */
   async remainingBytes(m) {
     let n = 0
     for (const f of m.files) {
       const blob = blobPath(this.paths.blobs, f.sha256)
-      if (!existsSync(blob)) n += f.size - ((await statOf(`${blob}.part`))?.size || 0)
+      if (existsSync(blob)) continue
+      n += f.base ? (await buildCost(this.paths.blobs, f)).fetch
+        : isSplit(m, f) ? await splitRemaining(this.paths.blobs, f)
+        : f.size - ((await statOf(`${blob}.part`))?.size || 0)
+    }
+    return n
+  }
+
+  /**
+   * New disk space the download needs. Usually what it fetches; a file built from an official file the user keeps
+   * is a full copy of it, and ranges written over a copy take no new space.
+   */
+  async roomBytes(m) {
+    let n = 0
+    for (const f of m.files) {
+      const blob = blobPath(this.paths.blobs, f.sha256)
+      if (existsSync(blob)) continue
+      n += f.base ? (await buildCost(this.paths.blobs, f)).disk
+        : isSplit(m, f) ? await splitRemaining(this.paths.blobs, f)
+        : f.size - ((await statOf(`${blob}.part`))?.size || 0)
     }
     return n
   }
@@ -115,11 +143,12 @@ export class Library {
     job.done = job.total - (await this.remainingBytes(m)) // a resumed download starts where it stopped
     const shas = {}
     for (const f of m.files) {
-      const blob = await ensureBlob({
+      const o = {
         blobsDir: this.paths.blobs, sha256: f.sha256, size: f.size, sources: modelSources(m.repo, f.path, m.revision, m.source, ownSources), signal,
         onBytes: n => { job.done += n },
-        onSource: name => { job.message = `正在从${name}下载 ${basename(f.path)}` },
-      })
+        onSource: name => { job.message = name === '核对文件' ? `正在核对 ${basename(f.path)}（大文件需要一两分钟）` : name === '复制官方文件' ? `正在复制官方文件做底子（${basename(f.path)}）` : `正在从${name}下载 ${basename(f.path)}` },
+      }
+      const blob = f.base ? await ensureBuiltBlob({ ...o, file: f }) : isSplit(m, f) ? await ensureSplitBlob(o) : await ensureBlob(o)
       await placeBlob(blob, this.fileDest(m, f))
       shas[basename(f.path)] = f.sha256
     }

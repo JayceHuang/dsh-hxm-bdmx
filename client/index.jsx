@@ -153,7 +153,7 @@ function Page({ goChat }) {
 
           {supported ? <Tabs tab={tab} onChange={changeTab} /> : null}
           {supported && needIntro ? <UncensoredIntro reload={reload} /> : null}
-          {supported && tab === 'uncensored' && models.length ? <p className="lm-small lm-warn">去拒答版由社区作者修改，可能生成不当内容，只能从海外下载。</p> : null}
+          {supported && tab === 'uncensored' && models.length ? <p className="lm-small lm-warn">去拒答版由社区作者在官方文件上修改，可能生成不当内容。</p> : null}
           {supported && tab === 'official' && ideal && state.recommended && ideal.id !== state.recommended ? <p className="lm-small lm-warn">按内存这台电脑能用更好的「{ideal.name}」，但硬盘放不下，所以先推荐了小一号的。腾出空间后在「查看详情」里重新检测。</p> : null}
           {supported && !needIntro && models.length ? <ModelPicker state={state} models={models} pick={pick} busy={busy} reload={reload} onStart={start} /> : null}
           {/* The switch is off but one is installed, so the explanation page with its button never shows: say that there are more. */}

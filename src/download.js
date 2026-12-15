@@ -96,8 +96,31 @@ async function fetchInto(url, part, hash, { signal, onBytes, slow }) {
   }
 }
 
-/** Blobs being fetched right now, so two models sharing a file (Qwen4 quants) never write the same .part. */
-const inflight = new Map()
+/**
+ * Blobs being written right now, by path, so two jobs never write the same blob (two Qwen4 quants sharing a file, or
+ * a community build made from an official file another download is fetching). The holder may also move or replace
+ * the blob: a waiter always looks again after the lock is released.
+ */
+const locks = new Map()
+
+/** Run fn while holding the lock on key. Waiting stops at once when the caller cancels. */
+export async function withLock(key, signal, onWait, fn) {
+  // An abort that happened before we got here fires no event, so look first.
+  if (signal.aborted) throw new Error('已取消')
+  while (locks.has(key)) {
+    onWait?.()
+    const cancelled = new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }))
+    await Promise.race([locks.get(key).catch(() => {}), cancelled])
+    if (signal.aborted) throw new Error('已取消')
+  }
+  const work = fn()
+  locks.set(key, work)
+  try {
+    return await work
+  } finally {
+    locks.delete(key)
+  }
+}
 
 /**
  * Make sure blobs/<sha256> exists and is verified, downloading from the sources in turn.
@@ -106,22 +129,11 @@ const inflight = new Map()
  */
 export async function ensureBlob(o) {
   const target = blobPath(o.blobsDir, o.sha256)
-  while (inflight.has(target)) {
-    o.onSource?.('另一个下载任务')
-    await inflight.get(target).catch(() => {})
-    if (o.signal.aborted) throw new Error('已取消')
-  }
-  if (existsSync(target)) return target
-  const work = fetchBlob(o, target)
-  inflight.set(target, work)
-  try {
-    return await work
-  } finally {
-    inflight.delete(target)
-  }
+  return withLock(target, o.signal, () => o.onSource?.('另一个下载任务'), async () => existsSync(target) ? target : fetchBlob(o, target))
 }
 
-async function fetchBlob(o, target) {
+/** Download blobs/<sha256> whole. The caller holds the lock on target. */
+export async function fetchBlob(o, target) {
   await mkdir(o.blobsDir, { recursive: true })
   const part = `${target}.part`
   let lastError = null

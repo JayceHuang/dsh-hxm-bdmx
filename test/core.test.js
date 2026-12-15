@@ -299,11 +299,13 @@ test('uncensored builds get their own pick, and never take the main one', () => 
   for (const ram of [8, 16, 32, 64]) {
     const r = rankCatalog(catalog, mac(ram))
     assert.equal(catalog.find(m => m.id === r.recommended).uncensored || false, false, `${ram}G: the recommendation is an official build`)
-    assert.equal(catalog.find(m => m.id === r.recommendedUncensored).uncensored, true, `${ram}G: the second pick is an uncensored build`)
+    // Where no uncensored build fits there is no second pick, rather than an official one in its place.
+    if (r.recommendedUncensored) assert.equal(catalog.find(m => m.id === r.recommendedUncensored).uncensored, true, `${ram}G: the second pick is an uncensored build`)
   }
-  assert.equal(rankCatalog(catalog, mac(64)).recommendedUncensored, 'qwen4-35b-a3b-q4-unc')
-  assert.equal(rankCatalog(catalog, mac(8)).recommendedUncensored, 'qwen3.5-4b-unc')
-  assert.equal(rankCatalog(catalog, mac(64), m => m.id !== 'qwen4-35b-a3b-q4-unc').recommendedUncensored, 'qwen4-35b-a3b-q3-unc', 'the disk rule applies to it too')
+  assert.equal(rankCatalog(catalog, mac(64)).recommendedUncensored, 'qwen4-35b-a3b-q4-heretic')
+  // On 8 GB only the small 2B build fits (the 2 GB whole-download exception, 2026-12-16).
+  assert.equal(rankCatalog(catalog, mac(8)).recommendedUncensored, 'qwen3.5-2b-unc')
+  assert.equal(rankCatalog(catalog, mac(64), m => m.id !== 'qwen4-35b-a3b-q4-heretic').recommendedUncensored, 'qwen4-35b-a3b-q3-heretic', 'the disk rule applies to it too')
   assert.equal(rankCatalog(catalog.filter(m => !m.uncensored), mac(64)).recommendedUncensored, null)
 })
 
@@ -369,7 +371,6 @@ test('Qwen3.5 2B is listed but recommended only where nothing else can run', () 
   const m8 = rankCatalog(catalog, mac(8))
   assert.equal(m8.rows.find(r => r.id === 'qwen3.5-2b-q4').fit.level, 'smooth')
   assert.equal(m8.recommended, 'qwen3.5-4b-q4')
-  assert.equal(m8.recommendedUncensored, 'qwen3.5-4b-unc')
   // CPU only: the lightest of the models that can do the work, not 2B.
   assert.equal(rankCatalog(catalog, { ramBytes: 32 * G, gpu: { kind: 'none' } }).recommended, 'qwen3.5-4b-q4')
   // Where 4B cannot run at all, 2B is better than nothing.

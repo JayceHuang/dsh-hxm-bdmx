@@ -153,7 +153,7 @@ export class Desk {
       const found = installed ? null : locateModel(m, lookup)
       const missingBytes = await this.lib.remainingBytes(m)
       // The same rule the download and import routes apply, so the page never offers what they would refuse.
-      const needBytes = installed ? 0 : found ? await this.importBytes(m, found) : missingBytes
+      const needBytes = installed ? 0 : found ? await this.importBytes(m, found) : await this.lib.roomBytes(m)
       const fitsDisk = freeBytes === null || needBytes === 0 || needBytes <= freeBytes - DISK_MARGIN
       disk.set(m.id, { m, installed, found, missingBytes, fitsDisk })
     }
@@ -163,7 +163,7 @@ export class Desk {
     for (const r of ranked.rows) {
       const { installed, found, missingBytes, fitsDisk } = disk.get(r.id)
       models.push({
-        id: r.id, name: r.name, family: r.family || '', grade: r.grade || '', quant: r.quant, tagline: r.tagline, tested: r.tested, uncensored: Boolean(r.uncensored), overseas: r.source === 'hf', fit: r.fit,
+        id: r.id, name: r.name, family: r.family || '', grade: r.grade || '', quant: r.quant, tagline: r.tagline, tested: r.tested, uncensored: Boolean(r.uncensored), overseas: r.source === 'hf' && !r.files.every(f => f.base), fit: r.fit,
         files: r.files.map(f => f.path),
         diskBytes: r.files.reduce((a, f) => a + f.size, 0),
         missingBytes,
@@ -251,7 +251,7 @@ export class Desk {
       await this.setPending(id, autoStart)
       try {
         // Inside the job, so a refusal stays on the page with a retry button (and a resumed download can show it too).
-        await this.assertRoom(await this.lib.remainingBytes(m), '下载')
+        await this.assertRoom(await this.lib.roomBytes(m), '下载')
         await this.prepareEngine(job, signal)
         await this.lib.download(m, job, signal, { ownSources: (await this.store.read()).ownSources })
         this.staleCatalog() // if the list dropped this model meanwhile, the next read keeps it as an installed one

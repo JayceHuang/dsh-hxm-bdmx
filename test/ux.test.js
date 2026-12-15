@@ -197,15 +197,15 @@ test('the page is told how many uncensored builds the switch keeps off it', asyn
     const desk = new Desk({ get: () => null })
     await desk.store.update({ onlineCatalog: false }) // the bundled list only, nothing fetched
     const all = desk.lib.catalog.filter(m => m.uncensored).length
-    assert.ok(all >= 6)
+    assert.ok(all >= 2)
     let st = await desk.state()
     assert.equal(st.hiddenUncensored, all, 'switch off, none installed: all of them are hidden')
     assert.equal(st.models.filter(m => m.uncensored).length, 0)
     // The case the page's line is for: the switch is off, one is on the disk and therefore listed.
     const installed = desk.lib.installed.bind(desk.lib)
-    desk.lib.installed = async m => m.id === 'qwen3.5-2b-unc' || installed(m)
+    desk.lib.installed = async m => m.id === 'qwen4-35b-a3b-q3-heretic' || installed(m)
     st = await desk.state()
-    assert.deepEqual(st.models.filter(m => m.uncensored).map(m => m.id), ['qwen3.5-2b-unc'])
+    assert.deepEqual(st.models.filter(m => m.uncensored).map(m => m.id), ['qwen4-35b-a3b-q3-heretic'])
     assert.equal(st.hiddenUncensored, all - 1)
     desk.lib.installed = installed
     await desk.updateSettings({ showUncensored: true })
