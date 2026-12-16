@@ -1,6 +1,7 @@
+# Orca worktree setup. dist/ is committed and its build stamps the time, so setup only installs deps.
 scripts:
   setup: |
-    npm ci && npm run build
+    npm ci
 
 setupAgentStartupPolicy: wait-for-setup
 
