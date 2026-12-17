@@ -4,12 +4,12 @@ import { mkdir, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { ARTIFACT_CSP } from './exam-art.js'
 import { artifactHtml, recordVerdict, reportPayload, startExam, uploadReport } from './exam.js'
-import { saveFeedback } from './feedback.js'
 import { json, readBody } from './http.js'
 import { sendSuggestion } from './suggest.js'
 import { wake } from './sleep.js'
 import { applyUpdate, checkUpdate } from './update.js'
 import { sharePreview } from './measure.js'
+import { startShortage } from './memory.js'
 import { isMac, isWin } from './paths.js'
 
 function openFolder(dir) {
@@ -53,14 +53,18 @@ export async function route(desk, req, res, path, query) {
     case 'model/download': return json(res, 200, { job: await desk.downloadModel(body.id, { autoStart: body.autoStart === true }) })
     case 'model/import': return json(res, 200, { job: await desk.importModel(body.id, body.dir, { autoStart: body.autoStart === true }) })
     case 'model/delete': await desk.deleteModel(body.id); return json(res, 200, { ok: true })
-    case 'model/start': return json(res, 200, { job: desk.startModel(body.id, typeof body.makeDefault === 'boolean' ? { makeDefault: body.makeDefault } : {}) })
+    case 'model/start': {
+      // Asked before starting, unless the user already answered "start anyway" (force).
+      const short = body.force === true ? null : await startShortage(desk, body.id)
+      if (short) return json(res, 200, { short })
+      return json(res, 200, { job: desk.startModel(body.id, typeof body.makeDefault === 'boolean' ? { makeDefault: body.makeDefault } : {}) })
+    }
     case 'model/wake': return json(res, 200, await wake(desk))
     case 'model/stop': await desk.stopModel(); return json(res, 200, { ok: true })
     case 'exam/start': return json(res, 200, { job: startExam(desk) })
     case 'exam/verdict': await recordVerdict(desk, body.id, body.task, body.seen); return json(res, 200, { ok: true })
     case 'exam/upload': await uploadReport(desk, body.id); return json(res, 200, { ok: true })
     case 'job/cancel': return json(res, 200, { ok: desk.jobs.cancel(body.id, { byUser: true }) })
-    case 'feedback': await saveFeedback(desk, body); return json(res, 200, { ok: true })
     case 'suggest': return json(res, 200, await sendSuggestion(desk, body))
     case 'settings': await desk.updateSettings(body); return json(res, 200, { ok: true })
     case 'update/apply': return json(res, 200, await applyUpdate(desk))

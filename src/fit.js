@@ -4,10 +4,18 @@
 import { GiB } from './paths.js'
 
 /**
- * Contexts we try, largest first. DSH itself sends ~9-10K tokens of instructions and tools on the first turn, so 16K
+ * Contexts we try, largest first. DSH itself sends 16-19K tokens of instructions and tools on the first turn (measured 2026-12-17 on 0.3.0-rc.3), so 16K
  * left a beginner room for barely one pasted document before replies were cut off: 32K is the floor.
  */
-export const CONTEXTS = [65536, 32768]
+export const CONTEXTS = [131072, 65536, 32768]
+/**
+ * 131072 is only for a computer with room to spare: it must fit in this share of the memory the model may use.
+ * It doubles what a conversation keeps word for word before DSH shortens it (98K instead of 49K, see statedWindow in
+ * link.js), but the memory is taken from everything else on the computer, and 65536 already works without errors.
+ * Measured 2026-12-17, M5 Pro 64 GB, Qwen4 35B, resident size of llama-server in GiB: 26.6 at 65536 (53K in use),
+ * 28.2 and 29.9 in two runs at 131072 (106K and 58K in use). estimateBytes says 26.3 and 27.8.
+ */
+const ROOMY_SHARE = 0.6
 const LEVEL_ORDER = { smooth: 3, ok: 2, slow: 1, no: 0 }
 export const LEVEL_LABEL = { smooth: '流畅', ok: '能跑', slow: '能跑但慢', no: '跑不动' }
 
@@ -71,10 +79,12 @@ export function level(needBytes, b, sparse = false) {
 
 const gb = bytes => Math.round((bytes / GiB) * 10) / 10
 
-/** Fit one model: the largest context that keeps the best level reachable at 16K context. */
-export function fitModel(model, hw) {
+/** Fit one model: the largest context that keeps the best level reachable at the smallest context we try. */
+export function fitModel(model, hw, wanted = 0) {
   const b = budgets(hw)
-  const contexts = CONTEXTS.filter(c => c <= (model.contextMax || 131072))
+  const max = model.contextMax || 131072
+  // `wanted`: the conversation length the user fixed in settings. It is taken as is, so the level may come out lower.
+  const contexts = CONTEXTS.includes(wanted) && wanted <= max ? [wanted] : CONTEXTS.filter(c => c <= max && (c <= 65536 || estimateBytes(model, c) <= b.fast * ROOMY_SHARE))
   const floor = contexts[contexts.length - 1]
   const sparse = Boolean(model.sparse)
   const best = level(estimateBytes(model, floor), b, sparse)
@@ -86,7 +96,7 @@ export function fitModel(model, hw) {
   const split = b.fast > 0 && b.spill > 0 && best !== 'no' && need > b.fast
   const available = b.fast + (split ? b.spill : 0)
   const reason = best === 'no'
-    ? `至少需要约 ${gb(estimateBytes(model, floor))}G，这台电脑最多能给模型约 ${gb(b.fast + b.spill)}G`
+    ? `${contexts.length === 1 && contexts[0] === wanted ? `对话长度固定成 ${wanted / 1024}K 时需要约` : '至少需要约'} ${gb(estimateBytes(model, floor))}G，这台电脑最多能给模型约 ${gb(b.fast + b.spill)}G`
     : `需要约 ${gb(need)}G，这台电脑能给模型约 ${gb(available)}G`
   // budgetBytes: the memory this model is measured against (GPU memory, plus system memory when it has to spill).
   return { level: best, label: LEVEL_LABEL[best], context, split, needBytes: Math.round(need), budgetBytes: Math.round(b.fast + (split || best === 'slow' || best === 'no' ? b.spill : 0)), reason }
@@ -123,9 +133,10 @@ export function vramShortage(fit, hw, usedBytes) {
  * @param {any[]} models
  * @param {any} hw
  * @param {(m:any) => boolean} [fitsDisk]
+ * @param {number} [wanted] conversation length fixed in settings, 0 for automatic
  */
-export function rankCatalog(models, hw, fitsDisk = () => true) {
-  const rows = models.map(m => ({ ...m, fit: fitModel(m, hw) }))
+export function rankCatalog(models, hw, fitsDisk = () => true, wanted = 0) {
+  const rows = models.map(m => ({ ...m, fit: fitModel(m, hw, wanted) }))
   // The recommendation is an official build. The community "uncensored" builds get a pick of their own, made the
   // same way among themselves; whether it is shown is up to the caller (only once the user has turned them on).
   // When nothing fits in fast memory, every candidate runs on CPU or spills, and the first reply already takes a

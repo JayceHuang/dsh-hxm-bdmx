@@ -10,7 +10,7 @@ import { adoptFile, ensureBlob, modelSources } from '../src/download.js'
 import { budgets, estimateBytes, fitModel, hasCard, rankCatalog, systemReserve, vramShortage } from '../src/fit.js'
 import { computerInfo, offloadOf } from '../src/bench.js'
 import { isCard, parseNvidiaSmi, parseRam, parseVramUsed, pickAdapter } from '../src/hardware.js'
-import { providerRoute } from '../src/link.js'
+import { providerRoute, statedWindow } from '../src/link.js'
 import { assetFor, ASSETS } from '../src/runtime.js'
 import { explain, serverArgs } from '../src/server.js'
 
@@ -43,7 +43,10 @@ test('recommendations follow memory size on Apple Silicon', () => {
   const q4 = catalog.find(m => m.id === 'qwen4-35b-a3b-q4')
   assert.equal(fitModel(q4, mac(16)).level, 'no')
   assert.equal(fitModel(q4, mac(64)).level, 'smooth')
-  assert.equal(fitModel(q4, mac(64)).context, 65536)
+  // 131072 only with room to spare: 27.8 GB of the 48 GB a 64 GB Mac gives the model, but not 9B on a 16 GB Mac.
+  assert.equal(fitModel(q4, mac(64)).context, 131072)
+  assert.equal(fitModel(q4, mac(48)).context, 65536)
+  assert.equal(fitModel(catalog.find(m => m.id === 'qwen3.5-9b-q4'), mac(16)).context, 65536)
 })
 
 test('NVIDIA: models larger than VRAM spill into RAM and are marked slow', () => {
@@ -152,7 +155,16 @@ test('provider route matches what llm-pi-ai expects', () => {
   assert.equal(r.api, 'openai-completions')
   assert.equal(r.baseURL, 'http://127.0.0.1:18080/v1')
   assert.equal(r.apiKeyEnv, 'DSH_LOCAL_MODEL_KEY')
-  assert.equal(r.models[0].contextWindow, 65536)
+  // DSH starts shortening a conversation at min(window x 0.8, window - 8192 - 65536): told the real 65536 that is
+  // below zero and it never does (2026-12-17, DSH 0.3.0-rc.3: turn 10 of 13 failed with CONTEXT_WINDOW_EXCEEDED).
+  const dshStartsAt = w => Math.floor(Math.min(w * 0.8, w - r.models[0].maxTokens - 65536))
+  assert.equal(r.models[0].contextWindow, 122880)
+  assert.equal(dshStartsAt(r.models[0].contextWindow), 49152)
+  assert.equal(dshStartsAt(statedWindow(131072)), 98304)
+  // After shortening, DSH's own 19K of instructions, a summary (4096 is generous) and what it keeps word for word (16% of
+  // window minus reply) must be back under the point where it starts, or it would shorten again at once.
+  for (const real of [65536, 131072]) assert.ok((statedWindow(real) - 8192) * 0.16 + 19000 + 4096 < dshStartsAt(statedWindow(real)))
+  assert.equal(statedWindow(32768), 32768)
 })
 
 test('sources: ModelScope first, paths encoded per segment', () => {

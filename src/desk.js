@@ -7,8 +7,8 @@ import { stat, statfs } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 import { parseSources } from './download.js'
 import { noteEvent, noteOverflow, noteStartFailure } from './events.js'
-import { shareFeedback } from './feedback.js'
-import { fitModel, hasCard, rankCatalog, vramShortage } from './fit.js'
+import { CONTEXTS, fitModel, hasCard, rankCatalog, vramShortage } from './fit.js'
+import { availableBytes, ramShortage } from './memory.js'
 import { detectHardware, vramUsedMB } from './hardware.js'
 import { Jobs, isRunningJob } from './jobs.js'
 import { findIn, Library, loadFamilies } from './library.js'
@@ -158,7 +158,7 @@ export class Desk {
       disk.set(m.id, { m, installed, found, missingBytes, fitsDisk })
     }
     // Not offered: a model waiting for a plugin update, and one taken off the list (kept only because it is installed).
-    const ranked = rankCatalog([...disk.values()].map(d => ({ ...d.m, unavailable: this.needsUpdate(d.m) || Boolean(d.m.retired) })), hw, m => disk.get(m.id).fitsDisk)
+    const ranked = rankCatalog([...disk.values()].map(d => ({ ...d.m, unavailable: this.needsUpdate(d.m) || Boolean(d.m.retired) })), hw, m => disk.get(m.id).fitsDisk, settings.context)
     const models = []
     for (const r of ranked.rows) {
       const { installed, found, missingBytes, fitsDisk } = disk.get(r.id)
@@ -173,7 +173,6 @@ export class Desk {
         found: found ? { label: found.label } : null,
         needsUpdate: this.needsUpdate(r), retired: Boolean(r.retired),
         bench: settings.bench?.[r.id] || null, report: settings.reports?.[r.id] || null,
-        feedback: settings.feedback?.[r.id] ? { rating: settings.feedback[r.id].rating, uses: settings.feedback[r.id].uses } : null,
       })
     }
     return {
@@ -191,7 +190,7 @@ export class Desk {
       ideal: support.ok ? ranked.ideal : null,
       runtime: { build: RUNTIME_BUILD, installed: Boolean(await installedServer(this.paths.runtime)) },
       server: this.server.status(),
-      // Set when the card was crowded at start, for as long as that same server process runs.
+      // Set when the card or the memory was crowded at start, for as long as that same server process runs.
       vramShort: this.vramShort && this.vramShort.pid === this.server.status().pid ? { ...this.vramShort, pid: undefined } : null,
       link: linkStatus(this.ctx),
       jobs: this.jobs.list(),
@@ -348,8 +347,8 @@ export class Desk {
       if (!(await this.lib.installed(m))) throw new Error('模型还没下载完，或者已经被删除了')
       await this.lib.verify(m, { signal, onStatus: s => { job.message = s } })
       const hw = await detectHardware()
-      const fit = fitModel(m, hw)
       let settings = await this.store.read()
+      const fit = fitModel(m, hw, settings.context)
       if (!settings.apiKey) settings = await this.store.update({ apiKey: randomBytes(24).toString('hex') })
       const makeDefault = opts.makeDefault ?? settings.makeDefault
       const gpuLayers = hw.gpu.kind !== 'apple' && !hasCard(hw) ? 'none' : fit.level === 'slow' || fit.split ? 'auto' : 'all'
@@ -359,10 +358,10 @@ export class Desk {
       // meanwhile fails on this computer instead of silently going to a cloud model.
       cancelMeasure(this) // a speed run on the model being replaced gives the server back first
       try {
-        // What other programs hold on the card, read before ours loads and after the model being replaced is gone.
+        // What other programs hold (card or memory), read before ours loads and after the model being replaced is gone.
         this.vramShort = null
-        if (hw.gpu.kind === 'nvidia') await this.server.stop()
-        const short = hw.gpu.kind === 'nvidia' ? vramShortage(fit, hw, (await vramUsedMB()) * 1024 * 1024) : null
+        await this.server.stop()
+        const short = (hw.gpu.kind === 'nvidia' ? vramShortage(fit, hw, (await vramUsedMB()) * 1024 * 1024) : null) || ramShortage(fit, hw, await availableBytes())
         const start = layers => this.server.start({ exe, args: args(layers), port: settings.port, modelId: m.id, context: fit.context, signal, onStatus: s => { job.message = s } })
         // An AMD or Intel card whose driver cannot run the Vulkan build: the CPU still can, as it did before 0.1.2.
         let onCard = true
@@ -384,9 +383,8 @@ export class Desk {
         if (signal.aborted || this.closing) throw new Error('已取消')
         await this.store.update({ active: { id: m.id } })
         noteEvent(this, 'start', m.id)
-        shareFeedback(this) // an answer that could not be sent earlier goes out now
         if (short) this.vramShort = { ...short, pid: info.pid }
-        // Measure the speed once per model. Not on a crowded card or after falling back to the CPU: far slower.
+        // Measure the speed once per model. Not when crowded (card or memory) or after falling back to the CPU: far slower.
         else if (onCard) measure(this, m, info, fit).catch(() => {})
         return linked.defaultError || `${m.name} 已启动，DSH 里可以用了`
       } catch (err) {
@@ -437,6 +435,7 @@ export class Desk {
     }
     if (patch.thinking !== undefined) next.thinking = Boolean(patch.thinking)
     if (patch.idleMinutes !== undefined && (next.idleMinutes = cleanIdle(patch.idleMinutes)) === null) throw badRequest('空闲休息的时间不在可选范围里')
+    if (patch.context !== undefined && ![0, ...CONTEXTS].includes(next.context = patch.context)) throw badRequest('对话长度不在可选范围里')
     if (patch.makeDefault !== undefined) next.makeDefault = Boolean(patch.makeDefault)
     if (patch.showUncensored !== undefined) next.showUncensored = Boolean(patch.showUncensored)
     if (patch.ownSources !== undefined) next.ownSources = parseSources(patch.ownSources)

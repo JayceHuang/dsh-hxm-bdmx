@@ -290,4 +290,4 @@ body[data-ds-dark-theme] .lm-root { --st-good: #0aac23; --st-warn: #fbb315; --st
 @media (max-width: 720px) { .lm-pick-main, .lm-runbar { flex-wrap: wrap; } }
 .lm-update { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
 .lm-update > .lm-callout { align-self: stretch; }
-.lm-feedback { margin: 6px 0 2px; }
+.lm-memask { display: grid; gap: 8px; }

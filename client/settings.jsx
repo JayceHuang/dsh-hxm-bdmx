@@ -7,6 +7,7 @@ import { attempt, Button, Card } from './ui.jsx'
 
 /** Minutes without a message before the model rests (the host accepts exactly these). */
 const IDLE = [[10, '10 分钟'], [15, '15 分钟'], [30, '30 分钟'], [60, '1 小时'], [120, '2 小时'], [0, '从不']]
+const CONTEXT = [[0, '自动'], [32768, '32K'], [65536, '64K'], [131072, '128K']]
 
 export function Settings({ state, reload, onClose }) {
   const [port, setPort] = React.useState(String(state.settings.port))
@@ -32,6 +33,13 @@ export function Settings({ state, reload, onClose }) {
         <span className="lm-small lm-muted">打开后模型会先想一想再回答，复杂问题更靠谱，但每次要多等一会儿。</span>
       </label>
       <label className="lm-row lm-wrap">
+        <span className="lm-label">对话长度</span>
+        <select className="lm-idle" value={String(state.settings.context ?? 0)} onChange={e => save({ context: Number(e.target.value) })}>
+          {CONTEXT.map(([v, name]) => <option key={v} value={v}>{name}</option>)}
+        </select>
+        <span className="lm-small lm-muted">一次对话能记住多少内容。默认由插件按这台电脑的内存来定，一般不用改。选得越大越占内存和显存：这台电脑放不下时，下面的模型会变成「能跑但慢」或「跑不动」。改了之后，把正在运行的模型停止再启动才生效。</span>
+      </label>
+      <label className="lm-row lm-wrap">
         <span className="lm-label">空闲休息</span>
         <select className="lm-idle" value={String(state.settings.idleMinutes ?? 15)} onChange={e => save({ idleMinutes: Number(e.target.value) })}>
           {IDLE.map(([v, name]) => <option key={v} value={v}>{name}</option>)}
@@ -51,7 +59,7 @@ export function Settings({ state, reload, onClose }) {
       <div className="lm-row lm-wrap lm-top">
         <span className="lm-label">埋点</span>
         <input type="checkbox" checked={state.settings.shareBench !== false} onChange={e => attempt(() => post('settings', { shareBench: e.target.checked }), e.target.checked ? '已开启埋点' : '已关闭埋点，不再发送').then(reload)} />
-        <span className="lm-small lm-muted lm-grow">默认开启，关掉就是关闭埋点，之后不再发送。埋点是为了收集本地模型和硬件配置的兼容信息，方便我们跟踪和修复 bug。具体是：模型第一次启动后会测一次速，结果连同这台电脑的配置（芯片和显卡型号、内存和显存大小、Windows 上内存的代数、频率和条数、系统类型）匿名发到 bdmx.ai 并公开汇总，帮别人选模型；N 卡会带上测速时显卡的功耗和温度；模型没能启动时发送原因的类别；你对模型点的「够用、勉强、不行」和用途也一起发送。不发送对话内容、文件名、用户名和账号。</span>
+        <span className="lm-small lm-muted lm-grow">默认开启，关掉就是关闭埋点，之后不再发送。埋点是为了收集本地模型和硬件配置的兼容信息，方便我们跟踪和修复 bug。具体是：模型第一次启动后会测一次速，结果连同这台电脑的配置（芯片和显卡型号、内存和显存大小、Windows 上内存的代数、频率和条数、系统类型）匿名发到 bdmx.ai 并公开汇总，帮别人选模型；N 卡会带上测速时显卡的功耗和温度；模型没能启动时发送原因的类别。不发送对话内容、文件名、用户名和账号。</span>
         <div className="lm-full"><SharePreview /></div>
       </div>
       {state.settings.showUncensored ? (

@@ -23,6 +23,30 @@ async function ensureStoredKey(ctx, key) {
   if (!info?.configured) await credentials.set(KEY_ENV, 'local')
 }
 
+/** Longest reply DSH asks for; it reserves this much of the window. */
+const REPLY_TOKENS = 8192
+/** Room DSH's compaction keeps free for its own summary on top of the reply, whatever the window (its default). */
+const DSH_HEADROOM = 65536
+
+/**
+ * The window we tell DSH, which is larger than the one llama-server really has.
+ * DSH shortens a long conversation by itself (a summary replaces the older part) once it passes
+ * min(window x 0.8, window - reply - 65536). That rule is made for online models with huge windows: told the real
+ * 65536 it comes out below zero, DSH logs a warning and never shortens anything ahead of time. The conversation grows
+ * until llama-server refuses it; the one rescue DSH then tries sends the whole history for a summary, which no longer
+ * fits either. So we state the window that makes the rule start at 75% of the real one.
+ * Measured 2026-12-17 on DSH 0.3.0-rc.3 (0.2.2-rc.5 has the same rule in its source), Qwen4 35B, llama-server at
+ * 65536, 13 turns of about 5K tokens:
+ *   told 65536: nothing shortened, turn 10 failed with CONTEXT_WINDOW_EXCEEDED;
+ *   told 122880: shortened at 49K (twice, about a minute each), all 13 turns answered, never above 53.3K.
+ * Should DSH fix its rule, the worst case is the old behaviour: it would again only react after a refusal.
+ * 32768 stays as it is: DSH keeps 16% of what it was told as recent messages, about 14K here, and its own
+ * instructions take about 19K, so a shortened conversation would still not fit.
+ */
+export function statedWindow(context) {
+  return context >= 65536 ? Math.floor(context * 0.75) + REPLY_TOKENS + DSH_HEADROOM : context
+}
+
 /** The provider route written into llm-pi-ai settings. */
 export function providerRoute({ port, modelId, name, context }) {
   return {
@@ -30,7 +54,7 @@ export function providerRoute({ port, modelId, name, context }) {
     api: 'openai-completions',
     baseURL: `http://127.0.0.1:${port}/v1`,
     apiKeyEnv: KEY_ENV,
-    models: [{ id: modelId, name, contextWindow: context, maxTokens: 8192, reasoningEfforts: false }],
+    models: [{ id: modelId, name, contextWindow: statedWindow(context), maxTokens: REPLY_TOKENS, reasoningEfforts: false }],
   }
 }
 

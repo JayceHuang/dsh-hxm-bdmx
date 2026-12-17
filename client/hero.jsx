@@ -3,6 +3,7 @@
 import React from 'react'
 import { gb, post } from './api.js'
 import { ExamCard } from './exam.jsx'
+import { requestSuggest } from './suggest.jsx'
 import { attempt, Button, Text } from './ui.jsx'
 import { Callout, ModelMark, StatRow } from './viz.jsx'
 
@@ -18,38 +19,6 @@ const EXAMPLES = [
 ]
 /** Chinese characters per token in the speed task's own text (1,942 characters read as about 1,050 tokens). */
 const READ_CHARS_PER_TOKEN = 1.85
-
-const RATINGS = [['good', '够用'], ['ok', '勉强'], ['bad', '不行']]
-const USES = [['write', '写作'], ['code', '编程'], ['translate', '翻译'], ['chat', '聊天问答'], ['office', '办公文档'], ['image', '看图'], ['other', '其他']]
-
-/**
- * One question under the running model: is it good enough, and what for. Pressing an answer saves it at once; the
- * uses can be added or changed after. Shared anonymously with the speed results unless that is switched off.
- */
-function Feedback({ model, reload }) {
-  const fb = model.feedback
-  // One request at a time: a second press while the first is on its way would be built from the old answer.
-  const [busy, setBusy] = React.useState(false)
-  const send = async (rating, uses) => {
-    setBusy(true)
-    await attempt(() => post('feedback', { id: model.id, rating, uses }), fb ? '已更新' : '记下了，谢谢')
-    await reload()
-    setBusy(false)
-  }
-  const toggle = u => send(fb.rating, fb.uses.includes(u) ? fb.uses.filter(x => x !== u) : [...fb.uses, u])
-  return (
-    <div className="lm-row lm-wrap lm-feedback">
-      <span className="lm-small lm-muted">这个模型用下来怎么样？</span>
-      {RATINGS.map(([id, label]) => <Button key={id} small disabled={busy} kind={fb?.rating === id ? 'primary' : 'normal'} onClick={() => send(id, fb?.uses || [])}>{label}</Button>)}
-      {fb ? (
-        <>
-          <span className="lm-small lm-muted lm-full">主要拿它做什么？可以多选：</span>
-          {USES.map(([id, label]) => <Button key={id} small disabled={busy} kind={fb.uses.includes(id) ? 'primary' : 'ghost'} onClick={() => toggle(id)}>{label}</Button>)}
-        </>
-      ) : null}
-    </div>
-  )
-}
 
 const OVERFLOW_KEY = 'lm-overflow-seen'
 const DAY_MS = 24 * 60 * 60_000
@@ -71,7 +40,7 @@ function OverflowNotice({ overflow, models }) {
   const name = models.find(m => m.id === overflow.modelId)?.name || overflow.modelId
   return (
     <Callout tone="warn" title="有一次发给模型的内容超出了它一次能记住的长度">
-      {new Date(overflow.at).toLocaleString()}，发给「{name}」的内容共 {overflow.promptTokens} 个 token，当时的上限是 {overflow.context} 个，超出 {overflow.promptTokens - overflow.context} 个。DeepSeek Harness 一般会自动把前面的对话压缩成摘要再重试，中间会卡几十秒，等它就行。如果对话页显示「处理失败」和 CONTEXT_WINDOW_EXCEEDED，说明它没救回来：{HOW_TO_SHORTEN}。　<button type="button" className="lm-link" onClick={close}>知道了</button>
+      {new Date(overflow.at).toLocaleString()}，发给「{name}」的内容共 {overflow.promptTokens} 个 token，当时的上限是 {overflow.context} 个，超出 {overflow.promptTokens - overflow.context} 个。DeepSeek Harness 一般会自动把前面的对话压缩成摘要再重试，中间会卡一到几分钟，等它就行。如果对话页显示「处理失败」和 CONTEXT_WINDOW_EXCEEDED，说明它没救回来：{HOW_TO_SHORTEN}。　<button type="button" className="lm-link" onClick={close}>知道了</button>
     </Callout>
   )
 }
@@ -103,12 +72,14 @@ function Running({ state, reload, goChat }) {
         <button type="button" className="lm-link" aria-expanded={more} onClick={() => setMore(v => !v)}>{more ? '收起' : '详情'}</button>
       </section>
       {state.vramShort ? (
-        <Callout tone="warn" title="显存被别的程序占用，现在会很慢">
-          启动时显卡的显存已经被别的程序占了约 {gb(state.vramShort.usedBytes)}，只剩约 {gb(state.vramShort.freeBytes)}，这个模型要用约 {gb(state.vramShort.plannedBytes)}。放不下的部分只能挤进内存，回答会慢很多。先关掉游戏、别的 AI 软件或占显存的程序，再点「停止」后重新启动。
+        <Callout tone="warn" title={state.vramShort.kind === 'ram' ? '内存被别的软件占着，现在会很慢' : '显存被别的程序占用，现在会很慢'}>
+          {state.vramShort.kind === 'ram' ? `启动时别的软件占着约 ${gb(state.vramShort.usedBytes)} 内存，只剩约 ${gb(state.vramShort.freeBytes)}，这个模型要用约 ${gb(state.vramShort.plannedBytes)}。放不下的部分要靠硬盘来回倒腾，回答会慢很多，电脑也会卡。先关掉用不到的软件（浏览器多余的标签页、别的 AI 软件、游戏），再点「停止」后重新启动。` : <>启动时显卡的显存已经被别的程序占了约 {gb(state.vramShort.usedBytes)}，只剩约 {gb(state.vramShort.freeBytes)}，这个模型要用约 {gb(state.vramShort.plannedBytes)}。放不下的部分只能挤进内存，回答会慢很多。先关掉游戏、别的 AI 软件或占显存的程序，再点「停止」后重新启动。</>}
         </Callout>
       ) : null}
-      {link.registered ? <p className="lm-small lm-muted">对话太长报错（CONTEXT_WINDOW_EXCEEDED）时：{HOW_TO_SHORTEN}。</p> : null}
-      {m ? <Feedback model={m} reload={reload} /> : null}
+      {/* 65536 and up: DSH shortens the conversation by itself before it is full (statedWindow in src/link.js). Told in
+          advance, because the minute or more it takes looks like a freeze. 32768 gets no such help: say what to do. */}
+      {link.registered ? <p className="lm-small lm-muted">{server.context >= 65536 ? '聊久了，DeepSeek Harness 会自动把前面的对话压缩成摘要，这时会卡一两分钟，不是死机，等它就行。' : `对话太长报错（CONTEXT_WINDOW_EXCEEDED）时：${HOW_TO_SHORTEN}。`}</p> : null}
+      <p className="lm-small lm-muted">用着不顺手，或者想要什么功能？<button type="button" className="lm-link" onClick={() => requestSuggest()}>告诉我们</button></p>
       {more ? (
         <section className="lm-fold-body">
           {m?.bench && !state.vramShort ? (

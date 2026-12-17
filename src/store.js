@@ -7,6 +7,8 @@ export const DEFAULT_STATE = {
   thinking: false,
   /** Minutes without a request before the model is unloaded to give its memory back (it loads again on the next message). 0: never. */
   idleMinutes: 15,
+  /** Conversation length fixed by the user in tokens (one of CONTEXTS in fit.js); 0 lets the plugin choose. */
+  context: 0,
   /** Make the local model DSH's default model when it starts. */
   makeDefault: true,
   /** List the community "uncensored" (abliterated) builds. Off by default. */
@@ -27,8 +29,6 @@ export const DEFAULT_STATE = {
   failures: {},
   /** The latest check-up report of each model, by model id. */
   reports: {},
-  /** "How is this model for you?" answers, by model id ({ rating, uses, sha, at, shared }). */
-  feedback: {},
   /** The last request that was longer than the conversation length ({ at, modelId, promptTokens, context }). */
   overflow: null,
   /** Share speed results anonymously: on unless false (null: the switch was never touched). */

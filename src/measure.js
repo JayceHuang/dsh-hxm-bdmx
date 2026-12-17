@@ -4,7 +4,6 @@ import { readFileSync } from 'node:fs'
 import { basename, join } from 'node:path'
 import { BENCH_VERSION, failureKind, newInstallId, runBench, share, sharePayload } from './bench.js'
 import { noteStartFailure } from './events.js'
-import { cancelFeedback, feedbackPreview } from './feedback.js'
 import { fitModel } from './fit.js'
 import { detectHardware, gpuDraw, memoryInUse, onBattery } from './hardware.js'
 import { PLUGIN_DIR } from './paths.js'
@@ -93,7 +92,8 @@ async function pending(desk) {
       if (entry.shared || entry.declined) continue
       const model = desk.lib.catalog.find(x => x.id === id)
       if (!model) continue
-      const fit = fitModel(model, hw)
+      // At the length it ran with; a failure has none on record, so the length fixed in settings (0: automatic).
+      const fit = fitModel(model, hw, entry.context || s.context)
       const isBench = table === 'bench'
       out.push({
         table, id, at: entry.at,
@@ -106,7 +106,7 @@ async function pending(desk) {
 
 /** Exactly what would be sent next, for the page to show. */
 export async function sharePreview(desk) {
-  return [...(await pending(desk)), ...(await feedbackPreview(desk))].map(p => p.payload)
+  return (await pending(desk)).map(p => p.payload)
 }
 
 /** Sharing is on unless it was switched off in Settings (null: never touched). */
@@ -139,7 +139,6 @@ export function shareResults(desk) {
 /** Stop a send that is on its way (sharing switched off, or DSH closing). */
 export function cancelSharing(desk) {
   desk.shareAbort?.abort()
-  cancelFeedback(desk)
 }
 
 /**

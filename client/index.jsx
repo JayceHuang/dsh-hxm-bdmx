@@ -3,6 +3,7 @@ import React from 'react'
 import { get, isRunning, post } from './api.js'
 import { Hero } from './hero.jsx'
 import { SystemCheck } from './checkup.jsx'
+import { MemoryAsk } from './memory.jsx'
 import { JobProgress } from './models.jsx'
 import { ModelPicker } from './picker.jsx'
 import { Settings } from './settings.jsx'
@@ -99,7 +100,17 @@ function Page({ goChat }) {
     try { window.localStorage.setItem(TAB_KEY, next) } catch {}
   }
 
-  const start = React.useCallback(id => attempt(() => post('model/start', { id })).then(reload), [reload])
+  // The host answers { short } instead of starting when other programs hold the memory this model needs.
+  const [memAsk, setMemAsk] = React.useState(null)
+  const start = React.useCallback((id, force = false) => attempt(() => post('model/start', { id, force })).then((r) => {
+    if (!r) return // the request failed and said so: a question that is open stays open
+    // Asked again and still short: without a word the box would look as if the button did nothing.
+    setMemAsk((cur) => {
+      if (r.short && cur?.id === id) toast('内存还是不够，再关掉一些软件试试', true)
+      return r.short ? { id, short: r.short } : null
+    })
+    return reload()
+  }), [reload])
 
   if (!state) {
     return <div className="lm-root"><style>{css}</style><div className="lm-empty">{error ? <><p>本地模型页面加载失败：{error}</p><Button onClick={() => reload()}>重试</Button></> : <><span className="lm-spin" /> 正在检测这台电脑</>}</div></div>
@@ -146,6 +157,8 @@ function Page({ goChat }) {
 
           {/* Opens right under the button that opened it, not at the far end of the page. */}
           {supported && settingsOpen ? <Settings state={state} reload={reload} onClose={() => setSettingsOpen(false)} /> : null}
+
+          {memAsk ? <MemoryAsk ask={memAsk} name={state.models.find(m => m.id === memAsk.id)?.name || memAsk.id} onRecheck={() => start(memAsk.id)} onForce={() => start(memAsk.id, true)} onCancel={() => setMemAsk(null)} /> : null}
 
           <SystemCheck state={state} focus={supported ? focus : null} onRecheck={() => reload(true)} />
 
