@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { ensureBlob } from '../src/download.js'
 import { Library } from '../src/library.js'
-import { registerModel, unregisterModel, PROVIDER } from '../src/link.js'
+import { dshLink, registerModel, unregisterModel, PROVIDER } from '../src/link.js'
 import { layout } from '../src/paths.js'
 import { ModelServer } from '../src/server.js'
 import { Store } from '../src/store.js'
@@ -105,6 +105,25 @@ test('with no default before, stopping leaves no default pointing at us', async 
   const r = await registerModel(ctx, route, { makeDefault: true })
   await unregisterModel(ctx, r.previousDefault)
   assert.deepEqual(docs['agent-default-model'], {})
+})
+
+test('the DSH link states the real window only where DSH took our rule, and takes the rule back on stop', async () => {
+  const info = { port: 18080, modelId: 'q', name: 'Q', context: 65536 }
+  const window = docs => docs['llm-pi-ai'].providers[PROVIDER].models[0].contextWindow
+  // DSH 0.3.0-rc.4 as seen 2026-12-18: the compaction service is in the service table with per-model rules.
+  const service = { config: Object.freeze({ headroomTokens: 65536, modelPolicies: Object.freeze([]) }) }
+  const withRule = fakeCtx({})
+  withRule.ctx.reflect = { store: { [Symbol('compaction')]: { name: 'compaction', value: service } } }
+  const link = dshLink(withRule.ctx)
+  await link.register(info, { makeDefault: false })
+  assert.equal(window(withRule.docs), 65536)
+  assert.deepEqual(service.config.modelPolicies.map(p => [p.provider, p.model]), [[PROVIDER, 'q']])
+  await link.unregister(null)
+  assert.deepEqual(service.config.modelPolicies, [])
+  // No such service: the larger stated window, as before.
+  const without = fakeCtx({})
+  await dshLink(without.ctx).register(info, { makeDefault: false })
+  assert.equal(window(without.docs), 122880)
 })
 
 test('a partial file left from another upload is restarted once instead of failing the source', async () => {

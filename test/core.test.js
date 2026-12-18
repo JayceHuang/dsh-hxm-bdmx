@@ -10,6 +10,7 @@ import { adoptFile, ensureBlob, modelSources } from '../src/download.js'
 import { budgets, estimateBytes, fitModel, hasCard, rankCatalog, systemReserve, vramShortage } from '../src/fit.js'
 import { computerInfo, offloadOf } from '../src/bench.js'
 import { isCard, parseNvidiaSmi, parseRam, parseVramUsed, pickAdapter } from '../src/hardware.js'
+import { compactionRule, policyOf, setPolicy } from '../src/compact.js'
 import { providerRoute, statedWindow } from '../src/link.js'
 import { assetFor, ASSETS } from '../src/runtime.js'
 import { explain, serverArgs } from '../src/server.js'
@@ -165,6 +166,100 @@ test('provider route matches what llm-pi-ai expects', () => {
   // window minus reply) must be back under the point where it starts, or it would shorten again at once.
   for (const real of [65536, 131072]) assert.ok((statedWindow(real) - 8192) * 0.16 + 19000 + 4096 < dshStartsAt(statedWindow(real)))
   assert.equal(statedWindow(32768), 32768)
+})
+
+/** A DSH with compaction services as 0.3.0-rc.4 holds them: frozen config, one service per agent preset. */
+function dshWith(configs) {
+  const store = { [Symbol('other')]: { name: 'llm', value: {} } }
+  const services = configs.map(config => ({ config: Object.freeze(config) }))
+  for (const value of services) store[Symbol('compaction')] = { name: 'compaction', value }
+  const listeners = []
+  return { ctx: { reflect: { store }, on: (name, fn) => listeners.push([name, fn]) }, services, store, turnStarts: () => listeners.forEach(([n, fn]) => n === 'session/event' && fn({}, { type: 'turn/start' })) }
+}
+
+test('DSH is given its own rule for our model, and then the real window', () => {
+  const policy = policyOf('local-model', 'qwen4-35b-a3b-q4', 65536)
+  // Starts where the stated window did: at 75% of the real window.
+  const startsAt = (w, reply) => Math.floor(Math.min(w * policy.thresholdRatio, w - reply - policy.headroomTokens))
+  assert.equal(startsAt(65536, 8192), 49152)
+  // What is kept word for word is counted by DSH at 4 characters a token, and Chinese is about 1.3: three times as
+  // much stays as the number says. With DSH's 25K of instructions and tools (0.3.0-rc.4), a summary and the next
+  // message of 5K it must still be under the starting point, or DSH would shorten again at every turn.
+  assert.ok(25000 + policy.retainTokens * 3.2 + 4096 + 5000 < 49152)
+  const big = policyOf('local-model', 'm', 131072)
+  assert.equal(Math.floor(Math.min(131072 * big.thresholdRatio, 131072 - 8192 - big.headroomTokens)), 98304)
+  assert.equal(policyOf('local-model', 'm', 32768), null)
+
+  const other = Object.freeze({ provider: 'someone-else', model: 'x', headroomTokens: 1 })
+  const dsh = dshWith([{ headroomTokens: 65536, modelPolicies: Object.freeze([]) }, { headroomTokens: 65536, modelPolicies: Object.freeze([other]) }])
+  const rule = compactionRule(dsh.ctx, 'local-model')
+  assert.equal(rule.use('qwen4-35b-a3b-q4', 65536), true)
+  assert.deepEqual(dsh.services[0].config.modelPolicies, [policy])
+  assert.deepEqual(dsh.services[1].config.modelPolicies, [other, policy])
+  assert.equal(dsh.services[0].config.headroomTokens, 65536)
+  // Another model takes the place of the first: never two rules of ours.
+  assert.equal(rule.use('qwen4-35b-a3b-q3', 131072), true)
+  assert.deepEqual(dsh.services[1].config.modelPolicies.map(p => p.model), ['x', 'qwen4-35b-a3b-q3'])
+  // DSH builds another service (an edited preset): it gets the rule too.
+  const late = { config: Object.freeze({ modelPolicies: Object.freeze([]) }) }
+  dsh.store[Symbol('compaction')] = { name: 'compaction', value: late }
+  dsh.turnStarts()
+  assert.equal(late.config.modelPolicies[0].model, 'qwen4-35b-a3b-q3')
+  rule.drop()
+  assert.deepEqual(dsh.services[1].config.modelPolicies, [other])
+  assert.deepEqual(late.config.modelPolicies, [])
+  assert.equal(providerRoute({ port: 1, modelId: 'm', name: 'n', context: 65536, real: true }).models[0].contextWindow, 65536)
+})
+
+test('a compaction service DSH builds later never costs the rule already in force', () => {
+  const dsh = dshWith([{ modelPolicies: Object.freeze([]) }])
+  const rule = compactionRule(dsh.ctx, 'local-model')
+  assert.equal(rule.use('m', 65536), true)
+  // One that is not ready yet (no config), and one that knows no per-model rules.
+  const unready = {}
+  dsh.store[Symbol('compaction')] = { name: 'compaction', value: unready }
+  dsh.store[Symbol('compaction')] = { name: 'compaction', value: { config: Object.freeze({ headroomTokens: 65536 }) } }
+  dsh.turnStarts()
+  assert.equal(dsh.services[0].config.modelPolicies[0].model, 'm')
+  // Ready by the next turn: it gets the rule then. A service that lost the rule gets it back the same way.
+  unready.config = Object.freeze({ modelPolicies: Object.freeze([]) })
+  dsh.services[0].config = Object.freeze({ modelPolicies: Object.freeze([]) })
+  dsh.turnStarts()
+  assert.equal(unready.config.modelPolicies[0].model, 'm')
+  assert.equal(dsh.services[0].config.modelPolicies[0].model, 'm')
+  // After the model stopped, nothing is added any more.
+  rule.drop()
+  const afterStop = { config: Object.freeze({ modelPolicies: Object.freeze([]) }) }
+  dsh.store[Symbol('compaction')] = { name: 'compaction', value: afterStop }
+  dsh.turnStarts()
+  assert.deepEqual(afterStop.config.modelPolicies, [])
+})
+
+test('a rule that cannot be written everywhere is written nowhere, and nothing throws', () => {
+  const dsh = dshWith([{ modelPolicies: Object.freeze([]) }])
+  const first = dsh.services[0]
+  const original = first.config
+  // The second service refuses the write.
+  const stubborn = {}
+  Object.defineProperty(stubborn, 'config', { get: () => original, set: () => { throw new Error('read only') } })
+  dsh.store[Symbol('compaction')] = { name: 'compaction', value: stubborn }
+  assert.equal(compactionRule(dsh.ctx, 'local-model').use('m', 65536), false)
+  assert.equal(first.config, original)
+  // A DSH whose service table cannot be read at all.
+  const broken = { get reflect() { throw new Error('gone') } }
+  assert.equal(compactionRule(broken, 'local-model').use('m', 65536), false)
+  assert.doesNotThrow(() => compactionRule(broken, 'local-model').drop())
+})
+
+test('where DSH cannot take the rule, the stated window stays', () => {
+  // 32768 has no rule; no compaction service at all; an older DSH whose service has no per-model rules.
+  assert.equal(compactionRule(dshWith([{ modelPolicies: [] }]).ctx, 'local-model').use('m', 32768), false)
+  assert.equal(compactionRule({}, 'local-model').use('m', 65536), false)
+  assert.equal(setPolicy(dshWith([]).ctx, 'local-model', policyOf('local-model', 'm', 65536)), false)
+  const mixed = dshWith([{ modelPolicies: Object.freeze([]) }, { headroomTokens: 65536 }])
+  assert.equal(compactionRule(mixed.ctx, 'local-model').use('m', 65536), false)
+  assert.deepEqual(mixed.services[0].config.modelPolicies, [])
+  assert.equal(providerRoute({ port: 1, modelId: 'm', name: 'n', context: 65536 }).models[0].contextWindow, 122880)
 })
 
 test('sources: ModelScope first, paths encoded per segment', () => {

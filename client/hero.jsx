@@ -76,7 +76,7 @@ function Running({ state, reload, goChat }) {
           {state.vramShort.kind === 'ram' ? `启动时别的软件占着约 ${gb(state.vramShort.usedBytes)} 内存，只剩约 ${gb(state.vramShort.freeBytes)}，这个模型要用约 ${gb(state.vramShort.plannedBytes)}。放不下的部分要靠硬盘来回倒腾，回答会慢很多，电脑也会卡。先关掉用不到的软件（浏览器多余的标签页、别的 AI 软件、游戏），再点「停止」后重新启动。` : <>启动时显卡的显存已经被别的程序占了约 {gb(state.vramShort.usedBytes)}，只剩约 {gb(state.vramShort.freeBytes)}，这个模型要用约 {gb(state.vramShort.plannedBytes)}。放不下的部分只能挤进内存，回答会慢很多。先关掉游戏、别的 AI 软件或占显存的程序，再点「停止」后重新启动。</>}
         </Callout>
       ) : null}
-      {/* 65536 and up: DSH shortens the conversation by itself before it is full (statedWindow in src/link.js). Told in
+      {/* 65536 and up: DSH shortens the conversation by itself before it is full (src/compact.js, or statedWindow in src/link.js). Told in
           advance, because the minute or more it takes looks like a freeze. 32768 gets no such help: say what to do. */}
       {link.registered ? <p className="lm-small lm-muted">{server.context >= 65536 ? '聊久了，DeepSeek Harness 会自动把前面的对话压缩成摘要，这时会卡一两分钟，不是死机，等它就行。' : `对话太长报错（CONTEXT_WINDOW_EXCEEDED）时：${HOW_TO_SHORTEN}。`}</p> : null}
       <p className="lm-small lm-muted">用着不顺手，或者想要什么功能？<button type="button" className="lm-link" onClick={() => requestSuggest()}>告诉我们</button></p>

@@ -1,5 +1,7 @@
 // Register the running local model in DeepSeek Harness, the same way the Models settings page adds a
 // "custom model API": a llm-pi-ai provider route pointing at our llama-server, optionally made the default model.
+import { compactionRule } from './compact.js'
+
 export const PROVIDER = 'local-model'
 export const KEY_ENV = 'DSH_LOCAL_MODEL_KEY'
 const PI_AI = 'llm-pi-ai'
@@ -24,7 +26,7 @@ async function ensureStoredKey(ctx, key) {
 }
 
 /** Longest reply DSH asks for; it reserves this much of the window. */
-const REPLY_TOKENS = 8192
+export const REPLY_TOKENS = 8192
 /** Room DSH's compaction keeps free for its own summary on top of the reply, whatever the window (its default). */
 const DSH_HEADROOM = 65536
 
@@ -40,6 +42,7 @@ const DSH_HEADROOM = 65536
  *   told 65536: nothing shortened, turn 10 failed with CONTEXT_WINDOW_EXCEEDED;
  *   told 122880: shortened at 49K (twice, about a minute each), all 13 turns answered, never above 53.3K.
  * Should DSH fix its rule, the worst case is the old behaviour: it would again only react after a refusal.
+ * Since 2026-12-18 this is the fallback: where DSH takes a rule for our model (compact.js) the real window is stated.
  * 32768 stays as it is: DSH keeps 16% of what it was told as recent messages, about 14K here, and its own
  * instructions take about 19K, so a shortened conversation would still not fit.
  */
@@ -47,14 +50,14 @@ export function statedWindow(context) {
   return context >= 65536 ? Math.floor(context * 0.75) + REPLY_TOKENS + DSH_HEADROOM : context
 }
 
-/** The provider route written into llm-pi-ai settings. */
-export function providerRoute({ port, modelId, name, context }) {
+/** The provider route written into llm-pi-ai settings. `real`: DSH shortens by our own rule, state the window as it is. */
+export function providerRoute({ port, modelId, name, context, real = false }) {
   return {
     displayName: '本地模型',
     api: 'openai-completions',
     baseURL: `http://127.0.0.1:${port}/v1`,
     apiKeyEnv: KEY_ENV,
-    models: [{ id: modelId, name, contextWindow: statedWindow(context), maxTokens: REPLY_TOKENS, reasoningEfforts: false }],
+    models: [{ id: modelId, name, contextWindow: real ? context : statedWindow(context), maxTokens: REPLY_TOKENS, reasoningEfforts: false }],
   }
 }
 
@@ -145,10 +148,15 @@ export function linkStatus(ctx) {
  * passes its own object with the same shape.
  */
 export function dshLink(ctx) {
+  // DSH shortens long conversations by our own rule where it takes one; only then is the real window stated.
+  const compaction = compactionRule(ctx, PROVIDER)
   return {
     host: 'DSH',
     status: () => linkStatus(ctx),
-    register: (info, opts) => registerModel(ctx, providerRoute(info), opts),
-    unregister: previousDefault => unregisterModel(ctx, previousDefault),
+    register: (info, opts) => registerModel(ctx, providerRoute({ ...info, real: compaction.use(info.modelId, info.context) }), opts),
+    unregister: previousDefault => {
+      compaction.drop()
+      return unregisterModel(ctx, previousDefault)
+    },
   }
 }
