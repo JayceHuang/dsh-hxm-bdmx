@@ -1,6 +1,14 @@
 // The MCP tools WorkBuddy's assistant can call, and the plain-Chinese text it reads back to the user.
 const GB = 1024 ** 3
 const gb = b => `${(b / GB).toFixed(b >= 10 * GB ? 0 : 1)}G`
+
+/** The same warning the DSH page shows before starting (client/memory.jsx), for the chat to pass on. */
+function shortText(name, s) {
+  const head = s.kind === 'commit'
+    ? `没有启动：Windows 还能分给程序的内存额度（内存加虚拟内存）只剩约 ${gb(s.freeBytes)}，「${name}」要约 ${gb(s.plannedBytes)}，现在启动多半会一启动就退出、没有任何提示。请用户先关掉用不到的软件；如果关掉或调小过「虚拟内存（页面文件）」，在系统设置里改回「自动管理」。`
+    : `没有启动：别的软件现在占着约 ${gb(s.usedBytes)} 内存，能给模型的只剩约 ${gb(s.freeBytes)}，「${name}」要用约 ${gb(s.plannedBytes)}，直接启动回答会非常慢，电脑也会跟着卡。请用户先关掉用不到的软件（浏览器多余的标签页、别的 AI 软件、游戏、剪辑软件）。`
+  return `${head}用户关好后再调用一次 local_model_setup；用户看过这段提醒仍坚持现在启动，就带上 force: true 再调用。`
+}
 const pct = j => (j.total > 0 ? `${Math.floor((j.done / j.total) * 100)}%` : '')
 
 /** Text for jobs still running, and the latest finished one of each model. */
@@ -68,6 +76,7 @@ export const TOOLS = [
       properties: {
         model_id: { type: 'string', description: 'local_model_overview 里列出的 id；不填就用推荐的' },
         folder: { type: 'string', description: '可选：用户自己下载的模型文件所在的文件夹，填了就从这里导入，不下载' },
+        force: { type: 'boolean', description: '上次返回内存不够的提醒、用户看过后仍坚持启动时才填 true' },
       },
     },
   },
@@ -128,7 +137,9 @@ export async function callTool(daemon, name, args = {}) {
       let job
       if (args.folder) job = (await daemon.post('model/import', { id, dir: args.folder, autoStart: true })).job
       else if (m.installed) {
-        job = (await daemon.post('model/start', { id })).job
+        const r = await daemon.post('model/start', { id, force: args.force === true })
+        if (r.short) return shortText(m.name, r.short)
+        job = r.job
         // Only one start at a time: while another model is starting, that one's job comes back instead.
         if (job.target !== id) return `现在正在启动另一个模型（${st.models.find(x => x.id === job.target)?.name || job.target}），等它好了再换成 ${m.name}。`
       }

@@ -1,6 +1,6 @@
 {
   "name": "local-model",
-  "version": "0.1.11",
+  "version": "0.1.12",
   "description": "本地模型：按电脑配置推荐能跑的开源模型（千问等），一键从魔搭下载、启动，并加到 WorkBuddy 的模型列表。断网可用，对话不出电脑，不花积分。",
   "author": {
     "name": "木哥（黄小木）",

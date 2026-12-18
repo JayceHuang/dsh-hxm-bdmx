@@ -119,8 +119,25 @@ async function hashFile(file, { signal, onBytes } = {}) {
   }
   return hash.digest("hex");
 }
-async function fetchInto(url, part, hash, { signal, onBytes, slow }) {
+function rangeOf(res) {
+  const m = /^bytes (\d+)-\d+\/(\d+|\*)$/.exec(res.headers.get("content-range") || "");
+  return m ? { start: Number(m[1]), total: Number(m[2]) || 0 } : null;
+}
+async function fetchInto(url, part, memo, { size, signal, onBytes, onVerify, slow }) {
   let offset = await sizeOf(part);
+  if (memo.bytes !== offset || !memo.hash) {
+    memo.hash = createHash("sha256");
+    memo.bytes = 0;
+    if (offset) {
+      onVerify?.(true);
+      for await (const chunk of createReadStream(part, { highWaterMark: 4 << 20, signal })) {
+        memo.hash.update(chunk);
+        memo.bytes += chunk.length;
+      }
+      onVerify?.(false);
+      offset = memo.bytes;
+    }
+  }
   const stalled = new AbortController();
   const tooSlow = new AbortController();
   let timer = setTimeout(() => stalled.abort(), STALL_MS);
@@ -138,19 +155,33 @@ async function fetchInto(url, part, hash, { signal, onBytes, slow }) {
     const res = await fetch(url, { headers: offset ? { range: `bytes=${offset}-` } : {}, redirect: "follow", signal: both });
     if (res.status === 416) return;
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const range = res.status === 206 ? rangeOf(res) : null;
+    if (size && range?.total && range.total !== size) {
+      await res.body?.cancel();
+      throw Object.assign(new Error("\u4E0B\u8F7D\u5230\u7684\u6587\u4EF6\u548C\u63D2\u4EF6\u8BB0\u5F55\u7684\u7248\u672C\u4E0D\u4E00\u81F4"), { mismatch: true });
+    }
+    const whole = res.status !== 200 || res.headers.get("content-encoding") ? 0 : Number(res.headers.get("content-length")) || 0;
+    if (size && whole && whole !== size) {
+      await res.body?.cancel();
+      throw new Error("\u4E0B\u8F7D\u6E90\u7ED9\u7684\u4E0D\u662F\u8FD9\u4E2A\u6A21\u578B\u6587\u4EF6\uFF08\u5927\u5C0F\u5BF9\u4E0D\u4E0A\uFF09\uFF0C\u591A\u534A\u662F\u7F51\u7EDC\u8981\u5148\u767B\u5F55\uFF0C\u6216\u8005\u4E0B\u8F7D\u6E90\u51FA\u4E86\u95EE\u9898");
+    }
+    if (offset && res.status === 206 && range?.start !== offset) {
+      await res.body?.cancel();
+      throw Object.assign(new Error("\u8FD9\u4E2A\u4E0B\u8F7D\u6E90\u63A5\u4E0D\u4E0A\u5DF2\u4E0B\u8F7D\u7684\u90E8\u5206\uFF0C\u6362\u4E0B\u4E00\u4E2A"), { noResume: true });
+    }
     if (offset && res.status !== 206) {
       await rm(part, { force: true });
       offset = 0;
-    }
-    if (offset) {
-      for await (const chunk of createReadStream(part, { highWaterMark: 4 << 20, signal })) hash.update(chunk);
+      memo.hash = createHash("sha256");
+      memo.bytes = 0;
     }
     const out = createWriteStream(part, { flags: offset ? "a" : "w" });
     await pipeline(res.body, async function* (source) {
       for await (const chunk of source) {
         bump();
         windowBytes += chunk.length;
-        hash.update(chunk);
+        memo.hash.update(chunk);
+        memo.bytes += chunk.length;
         onBytes?.(chunk.length);
         yield chunk;
       }
@@ -192,19 +223,28 @@ async function fetchBlob(o, target) {
   let lastError = null;
   const mismatched = /* @__PURE__ */ new Set();
   const restarted = /* @__PURE__ */ new Set();
+  const noResume = /* @__PURE__ */ new Set();
+  const memo = { bytes: 0, hash: null };
   for (let round = 0; round < ROUNDS; round++) {
     for (const [i, source] of o.sources.entries()) {
       if (mismatched.has(source.name)) continue;
       const slow = round === 0 && o.sources.slice(i + 1).some((s) => !mismatched.has(s.name)) ? o.slow ?? SLOW : null;
       if (o.signal.aborted) throw new Error("\u5DF2\u53D6\u6D88");
       o.onSource?.(source.name);
-      const hash = createHash("sha256");
       const before = await sizeOf(part);
       try {
-        await fetchInto(source.url, part, hash, { signal: o.signal, onBytes: o.onBytes, slow });
+        await fetchInto(source.url, part, memo, { size: o.size, signal: o.signal, onBytes: o.onBytes, slow, onVerify: (on) => o.onSource?.(on ? "\u6838\u5BF9\u6587\u4EF6" : source.name) });
       } catch (err) {
         if (o.signal.aborted) throw err;
         lastError = err;
+        if (err.mismatch) mismatched.add(source.name);
+        if (err.noResume) {
+          noResume.add(source.name);
+          if (o.sources.every((x) => mismatched.has(x.name) || noResume.has(x.name))) {
+            await rm(part, { force: true });
+            noResume.clear();
+          }
+        }
         continue;
       }
       const got = await sizeOf(part);
@@ -212,7 +252,7 @@ async function fetchBlob(o, target) {
         lastError = new Error(`\u6587\u4EF6\u4E0D\u5B8C\u6574\uFF08${got}/${o.size}\uFF09`);
         continue;
       }
-      const digest = got === before && before > 0 ? await hashFile(part, { signal: o.signal }) : hash.digest("hex");
+      const digest = memo.bytes === got ? memo.hash.copy().digest("hex") : await hashFile(part, { signal: o.signal });
       if (got !== o.size || digest !== o.sha256.toLowerCase()) {
         await rm(part, { force: true });
         if (before > 0 && !restarted.has(source.name)) {
@@ -851,15 +891,37 @@ function ramShortage(fit, hw, availBytes) {
   const total = hw.ramBytes || 0;
   return { kind: "ram", usedBytes: Math.round(Math.max(0, total - availBytes)), freeBytes: Math.round(availBytes), plannedBytes: Math.round(planned), shortBytes: Math.round(short) };
 }
-async function startShortage(desk, id, { detect = detectHardware, avail = availableBytes } = {}) {
+var COMMIT_PS = 'Get-CimInstance Win32_PerfRawData_PerfOS_Memory | ForEach-Object { "$($_.CommitLimit)|$($_.CommittedBytes)" }';
+async function commitFreeBytes({ platform: platform2 = process.platform, run = runCapture } = {}) {
+  if (platform2 !== "win32") return null;
+  const r = await run("powershell", ["-NoProfile", "-Command", COMMIT_PS], { timeout: 15e3 });
+  const m = /^(\d+)\|(\d+)\s*$/m.exec(r.code === 0 ? r.stdout : "");
+  return m && Number(m[1]) > 0 ? Math.max(0, Number(m[1]) - Number(m[2])) : null;
+}
+function commitNeed(model, fit, hw) {
+  if (!fit || fit.level === "no") return 0;
+  return hasCard(hw) ? ramNeed(fit, hw) : Math.max(0, fit.needBytes - (model?.residentBytes || 0));
+}
+function commitShortage(model, fit, hw, freeBytes) {
+  const planned = commitNeed(model, fit, hw);
+  if (!(planned > 0) || !(freeBytes >= 0) || freeBytes === null || planned <= freeBytes) return null;
+  return { kind: "commit", usedBytes: 0, freeBytes: Math.round(freeBytes), plannedBytes: Math.round(planned), shortBytes: Math.round(planned - freeBytes) };
+}
+async function startShortage(desk, id, { detect = detectHardware, avail = availableBytes, commit = commitFreeBytes } = {}) {
   try {
-    desk.assertSupported(desk.lib.model(id));
+    const model = desk.lib.model(id);
+    desk.assertSupported(model);
     const hw = await detect();
     const wanted = (await desk.store.read()).context;
+    const fit = fitModel(model, hw, wanted, desk.contexts);
     const running = desk.server.status();
-    const held = running.running && running.rest !== "resting" ? ramNeed(fitModel(desk.lib.model(running.modelId), hw, running.context), hw) : 0;
+    const old = running.running && running.rest !== "resting" ? desk.lib.model(running.modelId) : null;
+    const oldFit = old && fitModel(old, hw, running.context);
     const free = await avail();
-    return free === null ? null : ramShortage(fitModel(desk.lib.model(id), hw, wanted, desk.contexts), hw, free + held);
+    const ram = free === null ? null : ramShortage(fit, hw, free + (old ? ramNeed(oldFit, hw) : 0));
+    if (ram) return ram;
+    const promised = await commit();
+    return promised === null ? null : commitShortage(model, fit, hw, promised + (old ? commitNeed(old, oldFit, hw) : 0));
   } catch {
     return null;
   }
@@ -1899,7 +1961,7 @@ async function doInstall({ runtimeRoot, blobsDir, signal, job }) {
       job.done += n;
     },
     onSource: (name) => {
-      job.message = `\u6B63\u5728\u4ECE${name}\u4E0B\u8F7D\u63A8\u7406\u5F15\u64CE`;
+      job.message = name === "\u6838\u5BF9\u6587\u4EF6" ? "\u6B63\u5728\u6838\u5BF9\u5DF2\u4E0B\u8F7D\u7684\u90E8\u5206" : `\u6B63\u5728\u4ECE${name}\u4E0B\u8F7D\u63A8\u7406\u5F15\u64CE`;
     }
   });
   job.message = "\u6B63\u5728\u89E3\u538B";
@@ -2067,7 +2129,9 @@ async function wake(desk, { fetchImpl = fetch } = {}) {
 }
 
 // src/server.js
-var LOAD_TIMEOUT_MS = 10 * 6e4;
+function loadTimeoutMs(bytes = 0) {
+  return Math.min(60 * 6e4, Math.max(10 * 6e4, bytes / (30 * 1024 ** 2) * 1e3));
+}
 var sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 var live = /* @__PURE__ */ new Set();
 process.once("exit", () => {
@@ -2110,7 +2174,7 @@ function vcRuntimeError(exeDir) {
   if (process.platform !== "win32") return null;
   const missing = missingVcRuntime(exeDir);
   if (!missing.length) return null;
-  return new Error(`\u8FD9\u53F0\u7535\u8111\u7F3A\u5C11\u5FAE\u8F6F VC++ \u8FD0\u884C\u5E93\uFF08${missing.join("\u3001")}\uFF09\uFF0C\u63A8\u7406\u5F15\u64CE\u542F\u52A8\u4E0D\u4E86\u3002\u8BF7\u4E0B\u8F7D\u5B89\u88C5 https://aka.ms/vs/17/release/vc_redist.x64.exe \uFF0C\u88C5\u5B8C\u518D\u70B9\u4E00\u6B21\u3002`);
+  return new Error(`\u8FD9\u53F0\u7535\u8111\u7F3A\u5C11\u5FAE\u8F6F VC++ \u8FD0\u884C\u5E93\uFF08${missing.join("\u3001")}\uFF09\uFF0C\u63A8\u7406\u5F15\u64CE\u542F\u52A8\u4E0D\u4E86\u3002\u8BF7\u4E0B\u8F7D\u5B89\u88C5 ${VC_REDIST} \uFF0C\u88C5\u5B8C\u518D\u70B9\u4E00\u6B21\u3002`);
 }
 async function health(port) {
   try {
@@ -2215,7 +2279,8 @@ var ModelServer = class {
    * Start llama-server and wait until it answers /health.
    * `port` is the preferred port: when it is taken, the next free one is used and reported in the returned info.
    * `args` may be a function of the port actually used.
-   * @param {{exe:string, args:string[]|((port:number)=>string[]), port:number, modelId:string, context:number, signal?:AbortSignal, onStatus?:(s:string)=>void}} o
+   * `bytes` is the size of the model files: larger ones are given longer to load.
+   * @param {{exe:string, args:string[]|((port:number)=>string[]), port:number, modelId:string, context:number, bytes?:number, signal?:AbortSignal, onStatus?:(s:string)=>void}} o
    */
   async start(o) {
     await this.stop();
@@ -2276,7 +2341,7 @@ var ModelServer = class {
       });
       log.end();
       if (this.child !== child) return;
-      this.lastError = explain(tail, signal);
+      this.lastError = explain(tail, signal, code);
       const wasReady = this.info?.ready;
       this.child = null;
       this.info = null;
@@ -2285,7 +2350,8 @@ var ModelServer = class {
     this.child = child;
     this.info = { modelId: o.modelId, port, context: o.context, pid: child.pid, startedAt: Date.now(), ready: false };
     this.lastError = "";
-    const deadline = Date.now() + LOAD_TIMEOUT_MS;
+    const limit = loadTimeoutMs(o.bytes);
+    const deadline = Date.now() + limit;
     while (Date.now() < deadline) {
       if (o.signal?.aborted) {
         await this.stop();
@@ -2297,7 +2363,7 @@ var ModelServer = class {
         throw new Error(`\u63A8\u7406\u5F15\u64CE\u6CA1\u80FD\u542F\u52A8\uFF08${spawnError.code || spawnError.message}\uFF09\uFF0C\u53EF\u4EE5\u5728\u8BBE\u7F6E\u91CC\u67E5\u770B\u65E5\u5FD7\uFF0C\u6216\u5220\u9664\u540E\u91CD\u65B0\u5B89\u88C5`);
       }
       if (child.exitCode !== null || child.signalCode) {
-        this.lastError = explain(tail);
+        this.lastError = explain(tail, child.signalCode, child.exitCode);
         this.child = null;
         throw new Error(this.lastError);
       }
@@ -2307,11 +2373,13 @@ var ModelServer = class {
         this.info.loadMs = Date.now() - this.info.startedAt;
         return this.info;
       }
-      o.onStatus?.(h === "loading" ? "\u6B63\u5728\u628A\u6A21\u578B\u8BFB\u8FDB\u5185\u5B58" : "\u6B63\u5728\u542F\u52A8\u63A8\u7406\u5F15\u64CE");
+      const mins = Math.floor((Date.now() - this.info.startedAt) / 6e4);
+      const doing = h === "loading" ? "\u6B63\u5728\u628A\u6A21\u578B\u8BFB\u8FDB\u5185\u5B58" : "\u6B63\u5728\u542F\u52A8\u63A8\u7406\u5F15\u64CE";
+      o.onStatus?.(mins < 2 ? doing : `${doing}\uFF0C\u5DF2\u7ECF ${mins} \u5206\u949F\uFF08\u6A21\u578B\u5927\u6216\u786C\u76D8\u6162\u7684\u65F6\u5019\u8981\u591A\u7B49\u4E00\u4F1A\u513F\uFF09`);
       await new Promise((r) => setTimeout(r, 1500));
     }
     await this.stop();
-    throw new Error("\u6A21\u578B\u52A0\u8F7D\u8D85\u8FC7 10 \u5206\u949F\uFF0C\u5DF2\u505C\u6B62\u3002\u53EF\u4EE5\u6362\u4E00\u4E2A\u5C0F\u4E00\u70B9\u7684\u6A21\u578B\u518D\u8BD5\u3002");
+    throw new Error(`\u6A21\u578B\u52A0\u8F7D\u8D85\u8FC7 ${Math.round(limit / 6e4)} \u5206\u949F\uFF0C\u5DF2\u505C\u6B62\u3002\u53EF\u4EE5\u6362\u4E00\u4E2A\u5C0F\u4E00\u70B9\u7684\u6A21\u578B\u518D\u8BD5\uFF1B\u6A21\u578B\u653E\u5728\u673A\u68B0\u786C\u76D8\u6216\u79FB\u52A8\u786C\u76D8\u4E0A\u7684\u8BDD\uFF0C\u632A\u5230\u56FA\u6001\u786C\u76D8\u4F1A\u5FEB\u5F88\u591A\u3002`);
   }
   async stop() {
     const child = this.child;
@@ -2327,13 +2395,31 @@ var ModelServer = class {
     return this.running ? { ...this.info, running: true } : { running: false, error: this.lastError };
   }
 };
-function explain(tail, signal) {
+var VC_REDIST = "https://aka.ms/vs/17/release/vc_redist.x64.exe";
+var BROKEN_ENGINE = `\u63A8\u7406\u5F15\u64CE\u7684\u6587\u4EF6\u4E0D\u5168\u6216\u635F\u574F\uFF08\u53EF\u80FD\u88AB\u6740\u6BD2\u8F6F\u4EF6\u5220\u6389\u4E86\u4E00\u90E8\u5206\uFF09\uFF0C\u542F\u52A8\u4E0D\u4E86\u3002\u8BF7\u5728\u300C\u8BBE\u7F6E \u2192 \u6587\u4EF6\u4F4D\u7F6E\u300D\u70B9\u300C\u6253\u5F00\u300D\uFF0C\u5220\u6389\u91CC\u9762\u7684 runtime \u6587\u4EF6\u5939\uFF0C\u518D\u542F\u52A8\u4E00\u6B21\uFF08\u4F1A\u81EA\u52A8\u91CD\u65B0\u5B89\u88C5\u63A8\u7406\u5F15\u64CE\uFF09\uFF1B\u8FD8\u4E0D\u884C\u5C31\u5B89\u88C5\u5FAE\u8F6F VC++ \u8FD0\u884C\u5E93 ${VC_REDIST} \u3002`;
+var WIN_EXIT = /* @__PURE__ */ new Map([
+  // A DLL was not found. Seen 2026-12-18 on Windows 11: llama-server.exe alone in a folder exits with 3221225781 and
+  // writes nothing. The VC++ runtime is checked before every start, so what is missing is usually the engine's own.
+  [3221225781, BROKEN_ENGINE],
+  [3221225595, BROKEN_ENGINE],
+  [3221225794, BROKEN_ENGINE],
+  [3221225501, "\u8FD9\u53F0\u7535\u8111\u7684\u5904\u7406\u5668\u4E0D\u652F\u6301\u63A8\u7406\u5F15\u64CE\u8981\u7528\u7684\u6307\u4EE4\uFF08\u591A\u534A\u662F\u5904\u7406\u5668\u592A\u8001\uFF09\uFF0C\u8DD1\u4E0D\u4E86\u672C\u5730\u6A21\u578B\u3002"],
+  [3221225477, "\u63A8\u7406\u5F15\u64CE\u5D29\u6E83\u4E86\u3002\u6709\u72EC\u7ACB\u663E\u5361\u7684\u7535\u8111\u591A\u534A\u662F\u663E\u5361\u9A71\u52A8\u592A\u65E7\uFF1A\u8BF7\u628A\u663E\u5361\u9A71\u52A8\u66F4\u65B0\u5230\u6700\u65B0\u7248\u518D\u8BD5\u3002\u53CD\u590D\u51FA\u73B0\u5C31\u6362\u4E00\u4E2A\u5C0F\u4E00\u70B9\u7684\u6A21\u578B\u3002"],
+  [3221226505, "\u63A8\u7406\u5F15\u64CE\u5D29\u6E83\u4E86\u3002\u6709\u72EC\u7ACB\u663E\u5361\u7684\u7535\u8111\u591A\u534A\u662F\u663E\u5361\u9A71\u52A8\u592A\u65E7\uFF1A\u8BF7\u628A\u663E\u5361\u9A71\u52A8\u66F4\u65B0\u5230\u6700\u65B0\u7248\u518D\u8BD5\u3002\u53CD\u590D\u51FA\u73B0\u5C31\u6362\u4E00\u4E2A\u5C0F\u4E00\u70B9\u7684\u6A21\u578B\u3002"],
+  [3221225506, "\u63A8\u7406\u5F15\u64CE\u88AB\u7CFB\u7EDF\u6216\u5B89\u5168\u8F6F\u4EF6\u62E6\u4F4F\u4E86\uFF0C\u6CA1\u80FD\u8FD0\u884C\u3002\u8BF7\u5728\u6740\u6BD2\u8F6F\u4EF6\u91CC\u628A\u5B83\u52A0\u5165\u4FE1\u4EFB\uFF0C\u518D\u70B9\u4E00\u6B21\u3002"],
+  [3221225495, "\u5185\u5B58\u548C\u865A\u62DF\u5185\u5B58\uFF08\u9875\u9762\u6587\u4EF6\uFF09\u90FD\u4E0D\u591F\u7528\uFF0C\u6A21\u578B\u6CA1\u80FD\u52A0\u8F7D\u3002\u8BF7\u5173\u6389\u4E00\u4E9B\u7A0B\u5E8F\uFF0C\u6216\u8005\u5728\u8BBE\u7F6E\u91CC\u628A\u5BF9\u8BDD\u957F\u5EA6\u8C03\u77ED\uFF0C\u6216\u8005\u6362\u4E00\u4E2A\u5C0F\u4E00\u70B9\u7684\u6A21\u578B\u3002"],
+  [3221225773, "\u5185\u5B58\u548C\u865A\u62DF\u5185\u5B58\uFF08\u9875\u9762\u6587\u4EF6\uFF09\u90FD\u4E0D\u591F\u7528\uFF0C\u6A21\u578B\u6CA1\u80FD\u52A0\u8F7D\u3002\u8BF7\u5173\u6389\u4E00\u4E9B\u7A0B\u5E8F\uFF0C\u6216\u8005\u5728\u8BBE\u7F6E\u91CC\u628A\u5BF9\u8BDD\u957F\u5EA6\u8C03\u77ED\uFF0C\u6216\u8005\u6362\u4E00\u4E2A\u5C0F\u4E00\u70B9\u7684\u6A21\u578B\u3002"]
+]);
+var SIGNALS = { SIGILL: WIN_EXIT.get(3221225501), SIGSEGV: WIN_EXIT.get(3221225477) };
+function explain(tail, signal, code) {
   const t = tail.toLowerCase();
   if (t.includes("out of memory") || t.includes("insufficient memory") || t.includes("failed to allocate")) {
     return "\u5185\u5B58\u4E0D\u591F\uFF0C\u6A21\u578B\u6CA1\u80FD\u52A0\u8F7D\u3002\u8BF7\u5173\u6389\u4E00\u4E9B\u7A0B\u5E8F\uFF0C\u6216\u8005\u6362\u4E00\u4E2A\u5C0F\u4E00\u70B9\u7684\u6A21\u578B\u3002";
   }
   if (t.includes("unknown model architecture")) return "\u63A8\u7406\u5F15\u64CE\u7248\u672C\u592A\u65E7\uFF0C\u8BA4\u4E0D\u51FA\u8FD9\u4E2A\u6A21\u578B\u3002";
   if (t.includes("address already in use")) return "\u7AEF\u53E3\u88AB\u5360\u7528\u4E86\uFF0C\u8BF7\u5728\u8BBE\u7F6E\u91CC\u6362\u4E00\u4E2A\u7AEF\u53E3\u3002";
+  const known = WIN_EXIT.get(Number.isInteger(code) ? code >>> 0 : 0) || SIGNALS[signal];
+  if (known) return known;
   if (signal) return "\u6A21\u578B\u88AB\u610F\u5916\u5173\u6389\u4E86\uFF08\u53EF\u80FD\u662F\u5185\u5B58\u4E0D\u591F\u88AB\u7CFB\u7EDF\u7ED3\u675F\uFF0C\u4E5F\u53EF\u80FD\u662F\u88AB\u522B\u7684\u7A0B\u5E8F\u5173\u6389\uFF09\u3002\u53EF\u4EE5\u91CD\u65B0\u542F\u52A8\uFF0C\u53CD\u590D\u51FA\u73B0\u5C31\u6362\u4E00\u4E2A\u5C0F\u4E00\u70B9\u7684\u6A21\u578B\u3002";
   if (!tail.trim()) return "\u63A8\u7406\u5F15\u64CE\u4E00\u542F\u52A8\u5C31\u9000\u51FA\u4E86\uFF0C\u6CA1\u6709\u7559\u4E0B\u4EFB\u4F55\u4FE1\u606F\u3002Windows \u4E0A\u591A\u534A\u662F\u7F3A\u5C11\u5FAE\u8F6F VC++ \u8FD0\u884C\u5E93\uFF0C\u4E5F\u53EF\u80FD\u88AB\u6740\u6BD2\u8F6F\u4EF6\u62E6\u4E86\u3002";
   return "\u63A8\u7406\u5F15\u64CE\u9000\u51FA\u4E86\u3002\u53EF\u4EE5\u91CD\u65B0\u542F\u52A8\uFF1B\u53CD\u590D\u51FA\u73B0\u7684\u8BDD\uFF0C\u5728\u300C\u8BBE\u7F6E \u2192 \u67E5\u770B\u8FD0\u884C\u65E5\u5FD7\u300D\u91CC\u770B\u770B\u6700\u540E\u51E0\u884C\uFF0C\u6216\u8005\u6362\u4E00\u4E2A\u5C0F\u4E00\u70B9\u7684\u6A21\u578B\u3002";
@@ -2759,7 +2845,7 @@ var Desk = class {
         this.vramShort = null;
         await this.server.stop();
         const short = (hw.gpu.kind === "nvidia" ? vramShortage(fit, hw, await vramUsedMB() * 1024 * 1024) : null) || ramShortage(fit, hw, await availableBytes());
-        const start = (layers) => this.server.start({ exe, args: args2(layers), port: settings.port, modelId: m.id, context: fit.context, signal, onStatus: (s) => {
+        const start = (layers) => this.server.start({ exe, args: args2(layers), port: settings.port, modelId: m.id, context: fit.context, bytes: m.files.reduce((n, f) => n + f.size, 0), signal, onStatus: (s) => {
           job.message = s;
         } });
         let onCard = true;
@@ -3710,6 +3796,10 @@ var DaemonClient = class {
 // wb/tools.js
 var GB = 1024 ** 3;
 var gb2 = (b) => `${(b / GB).toFixed(b >= 10 * GB ? 0 : 1)}G`;
+function shortText(name, s) {
+  const head = s.kind === "commit" ? `\u6CA1\u6709\u542F\u52A8\uFF1AWindows \u8FD8\u80FD\u5206\u7ED9\u7A0B\u5E8F\u7684\u5185\u5B58\u989D\u5EA6\uFF08\u5185\u5B58\u52A0\u865A\u62DF\u5185\u5B58\uFF09\u53EA\u5269\u7EA6 ${gb2(s.freeBytes)}\uFF0C\u300C${name}\u300D\u8981\u7EA6 ${gb2(s.plannedBytes)}\uFF0C\u73B0\u5728\u542F\u52A8\u591A\u534A\u4F1A\u4E00\u542F\u52A8\u5C31\u9000\u51FA\u3001\u6CA1\u6709\u4EFB\u4F55\u63D0\u793A\u3002\u8BF7\u7528\u6237\u5148\u5173\u6389\u7528\u4E0D\u5230\u7684\u8F6F\u4EF6\uFF1B\u5982\u679C\u5173\u6389\u6216\u8C03\u5C0F\u8FC7\u300C\u865A\u62DF\u5185\u5B58\uFF08\u9875\u9762\u6587\u4EF6\uFF09\u300D\uFF0C\u5728\u7CFB\u7EDF\u8BBE\u7F6E\u91CC\u6539\u56DE\u300C\u81EA\u52A8\u7BA1\u7406\u300D\u3002` : `\u6CA1\u6709\u542F\u52A8\uFF1A\u522B\u7684\u8F6F\u4EF6\u73B0\u5728\u5360\u7740\u7EA6 ${gb2(s.usedBytes)} \u5185\u5B58\uFF0C\u80FD\u7ED9\u6A21\u578B\u7684\u53EA\u5269\u7EA6 ${gb2(s.freeBytes)}\uFF0C\u300C${name}\u300D\u8981\u7528\u7EA6 ${gb2(s.plannedBytes)}\uFF0C\u76F4\u63A5\u542F\u52A8\u56DE\u7B54\u4F1A\u975E\u5E38\u6162\uFF0C\u7535\u8111\u4E5F\u4F1A\u8DDF\u7740\u5361\u3002\u8BF7\u7528\u6237\u5148\u5173\u6389\u7528\u4E0D\u5230\u7684\u8F6F\u4EF6\uFF08\u6D4F\u89C8\u5668\u591A\u4F59\u7684\u6807\u7B7E\u9875\u3001\u522B\u7684 AI \u8F6F\u4EF6\u3001\u6E38\u620F\u3001\u526A\u8F91\u8F6F\u4EF6\uFF09\u3002`;
+  return `${head}\u7528\u6237\u5173\u597D\u540E\u518D\u8C03\u7528\u4E00\u6B21 local_model_setup\uFF1B\u7528\u6237\u770B\u8FC7\u8FD9\u6BB5\u63D0\u9192\u4ECD\u575A\u6301\u73B0\u5728\u542F\u52A8\uFF0C\u5C31\u5E26\u4E0A force: true \u518D\u8C03\u7528\u3002`;
+}
 var pct = (j) => j.total > 0 ? `${Math.floor(j.done / j.total * 100)}%` : "";
 function jobLines(jobs) {
   const lines = [];
@@ -3769,7 +3859,8 @@ var TOOLS = [
       type: "object",
       properties: {
         model_id: { type: "string", description: "local_model_overview \u91CC\u5217\u51FA\u7684 id\uFF1B\u4E0D\u586B\u5C31\u7528\u63A8\u8350\u7684" },
-        folder: { type: "string", description: "\u53EF\u9009\uFF1A\u7528\u6237\u81EA\u5DF1\u4E0B\u8F7D\u7684\u6A21\u578B\u6587\u4EF6\u6240\u5728\u7684\u6587\u4EF6\u5939\uFF0C\u586B\u4E86\u5C31\u4ECE\u8FD9\u91CC\u5BFC\u5165\uFF0C\u4E0D\u4E0B\u8F7D" }
+        folder: { type: "string", description: "\u53EF\u9009\uFF1A\u7528\u6237\u81EA\u5DF1\u4E0B\u8F7D\u7684\u6A21\u578B\u6587\u4EF6\u6240\u5728\u7684\u6587\u4EF6\u5939\uFF0C\u586B\u4E86\u5C31\u4ECE\u8FD9\u91CC\u5BFC\u5165\uFF0C\u4E0D\u4E0B\u8F7D" },
+        force: { type: "boolean", description: "\u4E0A\u6B21\u8FD4\u56DE\u5185\u5B58\u4E0D\u591F\u7684\u63D0\u9192\u3001\u7528\u6237\u770B\u8FC7\u540E\u4ECD\u575A\u6301\u542F\u52A8\u65F6\u624D\u586B true" }
       }
     }
   },
@@ -3827,7 +3918,9 @@ async function callTool(daemon, name, args2 = {}) {
       let job;
       if (args2.folder) job = (await daemon.post("model/import", { id, dir: args2.folder, autoStart: true })).job;
       else if (m.installed) {
-        job = (await daemon.post("model/start", { id })).job;
+        const r = await daemon.post("model/start", { id, force: args2.force === true });
+        if (r.short) return shortText(m.name, r.short);
+        job = r.job;
         if (job.target !== id) return `\u73B0\u5728\u6B63\u5728\u542F\u52A8\u53E6\u4E00\u4E2A\u6A21\u578B\uFF08${st.models.find((x) => x.id === job.target)?.name || job.target}\uFF09\uFF0C\u7B49\u5B83\u597D\u4E86\u518D\u6362\u6210 ${m.name}\u3002`;
       } else if (m.found) job = (await daemon.post("model/import", { id, autoStart: true })).job;
       else job = (await daemon.post("model/download", { id, autoStart: true })).job;
@@ -3879,7 +3972,7 @@ async function callTool(daemon, name, args2 = {}) {
 }
 
 // wb/main.js
-var VERSION = true ? "0.1.11" : "dev";
+var VERSION = true ? "0.1.12" : "dev";
 function serveMcp() {
   const daemon = new DaemonClient(fileURLToPath2(import.meta.url));
   daemon.ensure().catch((err) => process.stderr.write(`${err.message}

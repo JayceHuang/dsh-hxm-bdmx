@@ -6,6 +6,7 @@ import { test } from 'node:test'
 import { fitModel } from '../src/fit.js'
 import { WB_CONTEXTS } from '../wb/daemon.js'
 import { MAX_OUTPUT, workbuddyLink } from '../wb/link.js'
+import { callTool } from '../wb/tools.js'
 
 const info = { port: 18090, modelId: 'qwen3.5-4b-q4', name: '千问 3.5 · 4B', context: 65536 }
 const theirs = { id: 'deepseek', url: 'http://192.168.1.2:8000/v1/chat/completions', apiKey: 'k' }
@@ -57,4 +58,21 @@ test('a model that cannot reach WorkBuddy\'s 64K is not runnable', () => {
   assert.equal(fit.level, 'no')
   assert.equal(fit.context, 0)
   assert.equal(fitModel({ ...m, contextMax: 131072 }, hw, 0, WB_CONTEXTS).context, 131072)
+})
+
+test('setup passes on the memory warning instead of crashing, and starts anyway only when told to', async () => {
+  const GB = 1024 ** 3
+  const posts = []
+  const daemon = {
+    get: async () => ({ support: { ok: true }, recommended: 'm', models: [{ id: 'm', name: '千问', installed: true, fit: { context: 65536, level: 'ok' } }] }),
+    post: async (path, body) => {
+      posts.push(body)
+      return body.force ? { job: { target: 'm', message: '正在启动' } } : { short: { kind: 'commit', usedBytes: 0, freeBytes: 2 * GB, plannedBytes: 6 * GB } }
+    },
+  }
+  const warned = await callTool(daemon, 'local_model_setup', {})
+  assert.match(warned, /没有启动.*虚拟内存.*force: true/s)
+  const started = await callTool(daemon, 'local_model_setup', { force: true })
+  assert.match(started, /已开始/)
+  assert.deepEqual(posts.map(b => b.force), [false, true])
 })
