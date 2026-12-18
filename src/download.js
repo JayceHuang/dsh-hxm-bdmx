@@ -55,9 +55,32 @@ export async function hashFile(file, { signal, onBytes } = {}) {
   return hash.digest('hex')
 }
 
-/** Fetch url into part, resuming from its current size. Feeds every byte (old and new) into hash. */
-async function fetchInto(url, part, hash, { signal, onBytes, slow }) {
+/** Where a partial answer starts and how long the whole file is, from "content-range: bytes 1000-1999/2000". */
+function rangeOf(res) {
+  const m = /^bytes (\d+)-\d+\/(\d+|\*)$/.exec(res.headers.get('content-range') || '')
+  return m ? { start: Number(m[1]), total: Number(m[2]) || 0 } : null
+}
+
+/**
+ * Fetch url into part, resuming from its current size. `memo` ({bytes, hash}) is the hash of what part holds, kept
+ * by the caller from one try to the next, so a part is read back from disk once and not again for every source.
+ * `size` is the length the file must have: a source whose range speaks of another length serves another upload
+ * (the error carries `mismatch`).
+ */
+async function fetchInto(url, part, memo, { size, signal, onBytes, onVerify, slow }) {
   let offset = await sizeOf(part)
+  if (memo.bytes !== offset || !memo.hash) {
+    memo.hash = createHash('sha256')
+    memo.bytes = 0
+    // Read back what is already on disk before asking the server: a hard disk takes minutes over 20 GB, and the
+    // timers below must only ever time the network.
+    if (offset) {
+      onVerify?.(true)
+      for await (const chunk of createReadStream(part, { highWaterMark: 4 << 20, signal })) { memo.hash.update(chunk); memo.bytes += chunk.length }
+      onVerify?.(false)
+      offset = memo.bytes
+    }
+  }
   const stalled = new AbortController()
   const tooSlow = new AbortController()
   let timer = setTimeout(() => stalled.abort(), STALL_MS)
@@ -69,19 +92,35 @@ async function fetchInto(url, part, hash, { signal, onBytes, slow }) {
     const res = await fetch(url, { headers: offset ? { range: `bytes=${offset}-` } : {}, redirect: 'follow', signal: both })
     if (res.status === 416) return
     if (!res.ok) throw new Error(`HTTP ${res.status}`)
+    const range = res.status === 206 ? rangeOf(res) : null
+    if (size && range?.total && range.total !== size) {
+      await res.body?.cancel()
+      throw Object.assign(new Error('下载到的文件和插件记录的版本不一致'), { mismatch: true })
+    }
+    // A whole answer of another length is as often a login or error page as another upload: not kept, not blamed.
+    const whole = res.status !== 200 || res.headers.get('content-encoding') ? 0 : Number(res.headers.get('content-length')) || 0
+    if (size && whole && whole !== size) {
+      await res.body?.cancel()
+      throw new Error('下载源给的不是这个模型文件（大小对不上），多半是网络要先登录，或者下载源出了问题')
+    }
+    if (offset && res.status === 206 && range?.start !== offset) {
+      // Part of the file, but not the part we asked for: joining it on would spoil what is already here.
+      await res.body?.cancel()
+      throw Object.assign(new Error('这个下载源接不上已下载的部分，换下一个'), { noResume: true })
+    }
     if (offset && res.status !== 206) {
       await rm(part, { force: true })
       offset = 0
-    }
-    if (offset) {
-      for await (const chunk of createReadStream(part, { highWaterMark: 4 << 20, signal })) hash.update(chunk)
+      memo.hash = createHash('sha256')
+      memo.bytes = 0
     }
     const out = createWriteStream(part, { flags: offset ? 'a' : 'w' })
     await pipeline(res.body, async function* (source) {
       for await (const chunk of source) {
         bump()
         windowBytes += chunk.length
-        hash.update(chunk)
+        memo.hash.update(chunk)
+        memo.bytes += chunk.length
         onBytes?.(chunk.length)
         yield chunk
       }
@@ -139,6 +178,8 @@ export async function fetchBlob(o, target) {
   let lastError = null
   const mismatched = new Set()
   const restarted = new Set()
+  const noResume = new Set()
+  const memo = { bytes: 0, hash: null }
   for (let round = 0; round < ROUNDS; round++) {
     for (const [i, source] of o.sources.entries()) {
       if (mismatched.has(source.name)) continue
@@ -146,18 +187,27 @@ export async function fetchBlob(o, target) {
       const slow = round === 0 && o.sources.slice(i + 1).some(s => !mismatched.has(s.name)) ? (o.slow ?? SLOW) : null
       if (o.signal.aborted) throw new Error('已取消')
       o.onSource?.(source.name)
-      const hash = createHash('sha256')
       const before = await sizeOf(part)
       try {
-        await fetchInto(source.url, part, hash, { signal: o.signal, onBytes: o.onBytes, slow })
+        // Reading back a part downloaded earlier gets a line of its own on the page, so the bar does not look stuck.
+        await fetchInto(source.url, part, memo, { size: o.size, signal: o.signal, onBytes: o.onBytes, slow, onVerify: on => o.onSource?.(on ? '核对文件' : source.name) })
       } catch (err) {
         if (o.signal.aborted) throw err
         lastError = err
+        // Another length than ours: another upload. No point fetching it whole to find that out.
+        if (err.mismatch) mismatched.add(source.name)
+        // The part is given up only when none of the sources still in play can continue it: better to start over
+        // than to be stuck, but never while another source is carrying it forward.
+        if (err.noResume) {
+          noResume.add(source.name)
+          if (o.sources.every(x => mismatched.has(x.name) || noResume.has(x.name))) { await rm(part, { force: true }); noResume.clear() }
+        }
         continue
       }
       const got = await sizeOf(part)
       if (got < o.size) { lastError = new Error(`文件不完整（${got}/${o.size}）`); continue }
-      const digest = got === before && before > 0 ? await hashFile(part, { signal: o.signal }) : hash.digest('hex')
+      // The file can be shorter than what was hashed when a write failed half way: then it is read again.
+      const digest = memo.bytes === got ? memo.hash.copy().digest('hex') : await hashFile(part, { signal: o.signal })
       if (got !== o.size || digest !== o.sha256.toLowerCase()) {
         await rm(part, { force: true })
         // A resumed download may have joined an old partial file to the current one: retry once from zero.

@@ -133,6 +133,7 @@ test('a partial file left from another upload is restarted once instead of faili
   const srv = createServer((req, res) => {
     const m = /bytes=(\d+)-/.exec(req.headers.range || '')
     res.statusCode = m ? 206 : 200
+    if (m) res.setHeader('content-range', `bytes ${m[1]}-${body.length - 1}/${body.length}`)
     res.end(body.subarray(m ? Number(m[1]) : 0))
   })
   await new Promise(r => srv.listen(0, '127.0.0.1', r))

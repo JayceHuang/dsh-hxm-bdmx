@@ -108,7 +108,7 @@ async function doInstall({ runtimeRoot, blobsDir, signal, job }) {
   const blob = await ensureBlob({
     blobsDir, sha256: asset.sha256, size: asset.size, sources: runtimeSources(asset.file), signal,
     onBytes: n => { job.done += n },
-    onSource: name => { job.message = `正在从${name}下载推理引擎` },
+    onSource: name => { job.message = name === '核对文件' ? '正在核对已下载的部分' : `正在从${name}下载推理引擎` },
   })
   job.message = '正在解压'
   const dir = runtimeDir(runtimeRoot)

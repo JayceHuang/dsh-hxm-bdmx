@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { totalmem } from 'node:os'
 import { test } from 'node:test'
 import { fitModel, rankCatalog } from '../src/fit.js'
-import { availableBytes, ramNeed, ramShortage, startShortage } from '../src/memory.js'
+import { availableBytes, commitFreeBytes, commitNeed, commitShortage, ramNeed, ramShortage, startShortage } from '../src/memory.js'
 import { DEFAULT_STATE } from '../src/store.js'
 
 const G = 1024 ** 3
@@ -111,4 +111,34 @@ test('settings accept only the offered conversation lengths', async () => {
     delete process.env.LOCAL_MODEL_HOME
     await rm(dir, { recursive: true, force: true })
   }
+})
+
+test('Windows: what the system can still promise is read, and a model asking for more is questioned before it starts', async () => {
+  // Read on the 8 GB Windows test computer, 2026-12-18.
+  const run = async () => ({ code: 0, stdout: '95476940800|13606309888\r\n' })
+  assert.equal(await commitFreeBytes({ platform: 'win32', run }), 95476940800 - 13606309888)
+  assert.equal(await commitFreeBytes({ platform: 'darwin', run }), null)
+  for (const out of ['', 'error', '0|0']) assert.equal(await commitFreeBytes({ platform: 'win32', run: async () => ({ code: 0, stdout: out }) }), null, out)
+  assert.equal(await commitFreeBytes({ platform: 'win32', run: async () => ({ code: 1, stdout: '5|1' }) }), null)
+
+  const m9 = model('qwen3.5-9b-q4')
+  // Without a card the weights are a mapped file: only the rest is charged.
+  const cpu = cpuOnly(32), onCpu = fitModel(m9, cpu)
+  assert.equal(commitNeed(m9, onCpu, cpu), onCpu.needBytes - m9.residentBytes)
+  // On a card that holds the model whole, nothing we know of; past the card, the overflow.
+  const big = nvidia(24, 32), small = nvidia(4, 32)
+  assert.equal(commitNeed(m9, fitModel(m9, big), big), 0)
+  const spilled = fitModel(m9, small)
+  assert.ok(spilled.split && commitNeed(m9, spilled, small) === ramNeed(spilled, small))
+  const need = commitNeed(m9, onCpu, cpu)
+  assert.equal(commitShortage(m9, onCpu, cpu, need), null)
+  assert.equal(commitShortage(m9, onCpu, cpu, null), null)
+  assert.deepEqual(commitShortage(m9, onCpu, cpu, need - G), { kind: 'commit', usedBytes: 0, freeBytes: need - G, plannedBytes: need, shortBytes: G })
+
+  // Behind the start button: memory itself is fine, the promise is not. An unreadable promise never blocks.
+  const desk = { assertSupported() {}, store: { read: async () => ({ context: 0 }) }, server: { status: () => ({ running: false }) }, lib: { model } }
+  const ask = promised => startShortage(desk, m9.id, { detect: async () => cpu, avail: async () => 30 * G, commit: async () => promised })
+  assert.equal((await ask(need - G)).kind, 'commit')
+  assert.equal(await ask(need + G), null)
+  assert.equal(await ask(null), null)
 })

@@ -8,7 +8,7 @@ import { test } from 'node:test'
 import { rankCatalog } from '../src/fit.js'
 import { loadCatalog } from '../src/library.js'
 import { systemSupport } from '../src/runtime.js'
-import { freePort, ModelServer } from '../src/server.js'
+import { explain, freePort, loadTimeoutMs, ModelServer } from '../src/server.js'
 
 const G = 1024 ** 3
 const mac = ram => ({ ramBytes: ram * G, gpu: { kind: 'apple', vramBytes: 0 } })
@@ -216,4 +216,26 @@ test('the page is told how many uncensored builds the switch keeps off it', asyn
     delete process.env.LOCAL_MODEL_HOME
     await remove(dir, { recursive: true, force: true })
   }
+})
+
+test('crash messages are explained in plain words', () => {
+  assert.match(explain('ggml_metal: error: Insufficient Memory'), /内存不够/)
+  assert.match(explain("llama_model_load: error loading model: unknown model architecture: 'qwen9'"), /版本太旧/)
+  assert.match(explain('0.09.840 W srv init', 'SIGKILL'), /意外关掉/)
+  // What Windows gave as the reason comes before any guess at memory. Node reports the code unsigned; some tools signed.
+  assert.match(explain('', null, 0xC0000135), /VC\+\+ 运行库/)
+  assert.match(explain('', null, -1073741515), /VC\+\+ 运行库/)
+  assert.match(explain('', null, 0xC000001D), /处理器/)
+  assert.match(explain('load_backend: loaded Vulkan backend', null, 0xC0000005), /显卡驱动/)
+  assert.match(explain('', null, 0xC0000022), /安全软件/)
+  assert.match(explain('', null, 0xC000012D), /页面文件/)
+  assert.match(explain('x', 'SIGILL', null), /处理器/)
+  // The log still wins when it names the cause, and an ordinary exit code says nothing.
+  assert.match(explain('vk::Device::allocateMemory: failed to allocate', null, 0xC0000005), /内存不够/)
+  assert.match(explain('', null, 1), /没有留下任何信息/)
+  // Ten minutes to load, more for files a slow disk needs longer to read, an hour at most.
+  assert.equal(loadTimeoutMs(), 10 * 60_000)
+  assert.equal(loadTimeoutMs(8 * 1024 ** 3), 10 * 60_000)
+  assert.equal(Math.round(loadTimeoutMs(48 * 1024 ** 3) / 60_000), 27)
+  assert.equal(loadTimeoutMs(900 * 1024 ** 3), 60 * 60_000)
 })

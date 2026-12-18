@@ -4,7 +4,7 @@ import { execFile } from 'node:child_process'
 import { freemem, totalmem } from 'node:os'
 import { budgets, fitModel, hasCard } from './fit.js'
 import { detectHardware } from './hardware.js'
-import { GiB } from './paths.js'
+import { GiB, runCapture } from './paths.js'
 
 /**
  * A shortfall below this says nothing: the weights are a mapped file and idle programs are paged out to make room.
@@ -53,21 +53,60 @@ export function ramShortage(fit, hw, availBytes) {
   return { kind: 'ram', usedBytes: Math.round(Math.max(0, total - availBytes)), freeBytes: Math.round(availBytes), plannedBytes: Math.round(planned), shortBytes: Math.round(short) }
 }
 
+const COMMIT_PS = 'Get-CimInstance Win32_PerfRawData_PerfOS_Memory | ForEach-Object { "$($_.CommitLimit)|$($_.CommittedBytes)" }'
+
+/**
+ * Windows only: how much more memory the system can still promise to programs (memory plus page file, minus what it
+ * has promised already), or null when it cannot be read. A program asking for more is refused and exits without a
+ * word, even while memory itself is free: a page file switched off or fixed small is the usual cause.
+ * Read 2026-12-18 on Windows 11 with 8 GB of memory: "95476940800|13606309888".
+ */
+export async function commitFreeBytes({ platform = process.platform, run = runCapture } = {}) {
+  if (platform !== 'win32') return null
+  const r = await run('powershell', ['-NoProfile', '-Command', COMMIT_PS], { timeout: 15_000 })
+  const m = /^(\d+)\|(\d+)\s*$/m.exec(r.code === 0 ? r.stdout : '')
+  return m && Number(m[1]) > 0 ? Math.max(0, Number(m[1]) - Number(m[2])) : null
+}
+
+/**
+ * The part of the model that is charged against that promise: what the engine allocates in system memory. Without
+ * a card the weights are a mapped file, which is not charged, so only the rest counts; on a card too small for the
+ * model the overflow is read into memory (--load-mode none in server.js) and counts whole. What Windows charges for
+ * a card's own memory has not been measured and counts as nothing here.
+ */
+export function commitNeed(model, fit, hw) {
+  if (!fit || fit.level === 'no') return 0
+  return hasCard(hw) ? ramNeed(fit, hw) : Math.max(0, fit.needBytes - (model?.residentBytes || 0))
+}
+
+/** How far the promise falls short of what the model will ask for, or null when it is enough or unknown. */
+export function commitShortage(model, fit, hw, freeBytes) {
+  const planned = commitNeed(model, fit, hw)
+  if (!(planned > 0) || !(freeBytes >= 0) || freeBytes === null || planned <= freeBytes) return null
+  return { kind: 'commit', usedBytes: 0, freeBytes: Math.round(freeBytes), plannedBytes: Math.round(planned), shortBytes: Math.round(planned - freeBytes) }
+}
+
 /**
  * The check behind the start button: what the page should ask before starting model `id`, or null to go ahead.
  * The model already running gives its memory back when it is replaced, so that counts as available. Any failure to
- * read is "go ahead": this only ever warns.
+ * read is "go ahead": this only ever warns. Memory in use is looked at first, then (Windows) what can still be promised.
  */
-export async function startShortage(desk, id, { detect = detectHardware, avail = availableBytes } = {}) {
+export async function startShortage(desk, id, { detect = detectHardware, avail = availableBytes, commit = commitFreeBytes } = {}) {
   try {
     // A start that will be refused anyway (unsupported computer, DSH closing) shows its own reason, not this question.
-    desk.assertSupported(desk.lib.model(id))
+    const model = desk.lib.model(id)
+    desk.assertSupported(model)
     const hw = await detect()
     const wanted = (await desk.store.read()).context
+    const fit = fitModel(model, hw, wanted, desk.contexts)
     const running = desk.server.status()
-    const held = running.running && running.rest !== 'resting' ? ramNeed(fitModel(desk.lib.model(running.modelId), hw, running.context), hw) : 0
+    const old = running.running && running.rest !== 'resting' ? desk.lib.model(running.modelId) : null
+    const oldFit = old && fitModel(old, hw, running.context)
     const free = await avail()
-    return free === null ? null : ramShortage(fitModel(desk.lib.model(id), hw, wanted, desk.contexts), hw, free + held)
+    const ram = free === null ? null : ramShortage(fit, hw, free + (old ? ramNeed(oldFit, hw) : 0))
+    if (ram) return ram
+    const promised = await commit()
+    return promised === null ? null : commitShortage(model, fit, hw, promised + (old ? commitNeed(old, oldFit, hw) : 0))
   } catch {
     return null
   }

@@ -8,7 +8,13 @@ import { dirname, join } from 'node:path'
 import { runCapture } from './paths.js'
 import { idleArgs, restIn } from './sleep.js'
 
-const LOAD_TIMEOUT_MS = 10 * 60_000
+/**
+ * How long a model may take to load before we give up: 10 minutes, and longer for files so large that a slow disk
+ * (a USB drive or an old hard disk, taken as 30 MB a second; not measured) cannot have read them by then. An hour at most.
+ */
+export function loadTimeoutMs(bytes = 0) {
+  return Math.min(60 * 60_000, Math.max(10 * 60_000, (bytes / (30 * 1024 ** 2)) * 1000))
+}
 const sleep = ms => new Promise(r => setTimeout(r, ms))
 
 // Servers still running when the DSH process exits (Ctrl+C, SIGTERM) are killed here even if the plugin never got to
@@ -54,7 +60,7 @@ export function vcRuntimeError(exeDir) {
   if (process.platform !== 'win32') return null
   const missing = missingVcRuntime(exeDir)
   if (!missing.length) return null
-  return new Error(`这台电脑缺少微软 VC++ 运行库（${missing.join('、')}），推理引擎启动不了。请下载安装 https://aka.ms/vs/17/release/vc_redist.x64.exe ，装完再点一次。`)
+  return new Error(`这台电脑缺少微软 VC++ 运行库（${missing.join('、')}），推理引擎启动不了。请下载安装 ${VC_REDIST} ，装完再点一次。`)
 }
 
 /** Health of a llama-server: 'ok', 'loading' (503 while the model loads) or 'down'. */
@@ -153,7 +159,8 @@ export class ModelServer {
    * Start llama-server and wait until it answers /health.
    * `port` is the preferred port: when it is taken, the next free one is used and reported in the returned info.
    * `args` may be a function of the port actually used.
-   * @param {{exe:string, args:string[]|((port:number)=>string[]), port:number, modelId:string, context:number, signal?:AbortSignal, onStatus?:(s:string)=>void}} o
+   * `bytes` is the size of the model files: larger ones are given longer to load.
+   * @param {{exe:string, args:string[]|((port:number)=>string[]), port:number, modelId:string, context:number, bytes?:number, signal?:AbortSignal, onStatus?:(s:string)=>void}} o
    */
   async start(o) {
     await this.stop()
@@ -199,7 +206,7 @@ export class ModelServer {
       this.forgetPid(child.pid).catch(() => {})
       log.end()
       if (this.child !== child) return
-      this.lastError = explain(tail, signal)
+      this.lastError = explain(tail, signal, code)
       const wasReady = this.info?.ready
       this.child = null
       this.info = null
@@ -208,7 +215,8 @@ export class ModelServer {
     this.child = child
     this.info = { modelId: o.modelId, port, context: o.context, pid: child.pid, startedAt: Date.now(), ready: false }
     this.lastError = ''
-    const deadline = Date.now() + LOAD_TIMEOUT_MS
+    const limit = loadTimeoutMs(o.bytes)
+    const deadline = Date.now() + limit
     while (Date.now() < deadline) {
       if (o.signal?.aborted) { await this.stop(); throw new Error('已取消') }
       if (spawnError) {
@@ -217,17 +225,20 @@ export class ModelServer {
         throw new Error(`推理引擎没能启动（${spawnError.code || spawnError.message}），可以在设置里查看日志，或删除后重新安装`)
       }
       if (child.exitCode !== null || child.signalCode) {
-        this.lastError = explain(tail)
+        this.lastError = explain(tail, child.signalCode, child.exitCode)
         this.child = null
         throw new Error(this.lastError)
       }
       const h = await health(port)
       if (h === 'ok') { this.info.ready = true; this.info.loadMs = Date.now() - this.info.startedAt; return this.info }
-      o.onStatus?.(h === 'loading' ? '正在把模型读进内存' : '正在启动推理引擎')
+      // Past two minutes the page says how long it has been, so a slow disk does not look like a hang.
+      const mins = Math.floor((Date.now() - this.info.startedAt) / 60_000)
+      const doing = h === 'loading' ? '正在把模型读进内存' : '正在启动推理引擎'
+      o.onStatus?.(mins < 2 ? doing : `${doing}，已经 ${mins} 分钟（模型大或硬盘慢的时候要多等一会儿）`)
       await new Promise(r => setTimeout(r, 1500))
     }
     await this.stop()
-    throw new Error('模型加载超过 10 分钟，已停止。可以换一个小一点的模型再试。')
+    throw new Error(`模型加载超过 ${Math.round(limit / 60_000)} 分钟，已停止。可以换一个小一点的模型再试；模型放在机械硬盘或移动硬盘上的话，挪到固态硬盘会快很多。`)
   }
 
   async stop() {
@@ -246,14 +257,44 @@ export class ModelServer {
   }
 }
 
-/** Turn the end of a crashed server's log into a sentence a beginner can act on. */
-export function explain(tail, signal) {
+const VC_REDIST = 'https://aka.ms/vs/17/release/vc_redist.x64.exe'
+const BROKEN_ENGINE = `推理引擎的文件不全或损坏（可能被杀毒软件删掉了一部分），启动不了。请在「设置 → 文件位置」点「打开」，删掉里面的 runtime 文件夹，再启动一次（会自动重新安装推理引擎）；还不行就安装微软 VC++ 运行库 ${VC_REDIST} 。`
+/**
+ * Why Windows ended a program that wrote nothing, by its exit code (an NTSTATUS value). Read before guessing at memory:
+ * a missing DLL explained as "not enough memory" sends people closing programs for nothing.
+ */
+const WIN_EXIT = new Map([
+  // A DLL was not found. Seen 2026-12-18 on Windows 11: llama-server.exe alone in a folder exits with 3221225781 and
+  // writes nothing. The VC++ runtime is checked before every start, so what is missing is usually the engine's own.
+  [0xC0000135, BROKEN_ENGINE],
+  [0xC000007B, BROKEN_ENGINE],
+  [0xC0000142, BROKEN_ENGINE],
+  [0xC000001D, '这台电脑的处理器不支持推理引擎要用的指令（多半是处理器太老），跑不了本地模型。'],
+  [0xC0000005, '推理引擎崩溃了。有独立显卡的电脑多半是显卡驱动太旧：请把显卡驱动更新到最新版再试。反复出现就换一个小一点的模型。'],
+  [0xC0000409, '推理引擎崩溃了。有独立显卡的电脑多半是显卡驱动太旧：请把显卡驱动更新到最新版再试。反复出现就换一个小一点的模型。'],
+  [0xC0000022, '推理引擎被系统或安全软件拦住了，没能运行。请在杀毒软件里把它加入信任，再点一次。'],
+  [0xC0000017, '内存和虚拟内存（页面文件）都不够用，模型没能加载。请关掉一些程序，或者在设置里把对话长度调短，或者换一个小一点的模型。'],
+  [0xC000012D, '内存和虚拟内存（页面文件）都不够用，模型没能加载。请关掉一些程序，或者在设置里把对话长度调短，或者换一个小一点的模型。'],
+])
+/** The same on macOS and Linux, where the system ends the program with a signal. */
+const SIGNALS = { SIGILL: WIN_EXIT.get(0xC000001D), SIGSEGV: WIN_EXIT.get(0xC0000005) }
+
+/**
+ * Turn the end of a crashed server's log into a sentence a beginner can act on.
+ * What the log says comes first, then the exit code or signal the system gave, and only then a guess.
+ * @param {string} tail
+ * @param {string|null} [signal]
+ * @param {number|null} [code] Windows reports 0xC0000135 either as that number or as its negative 32-bit twin
+ */
+export function explain(tail, signal, code) {
   const t = tail.toLowerCase()
   if (t.includes('out of memory') || t.includes('insufficient memory') || t.includes('failed to allocate')) {
     return '内存不够，模型没能加载。请关掉一些程序，或者换一个小一点的模型。'
   }
   if (t.includes('unknown model architecture')) return '推理引擎版本太旧，认不出这个模型。'
   if (t.includes('address already in use')) return '端口被占用了，请在设置里换一个端口。'
+  const known = WIN_EXIT.get(Number.isInteger(code) ? code >>> 0 : 0) || SIGNALS[signal]
+  if (known) return known
   if (signal) return '模型被意外关掉了（可能是内存不够被系统结束，也可能是被别的程序关掉）。可以重新启动，反复出现就换一个小一点的模型。'
   if (!tail.trim()) return '推理引擎一启动就退出了，没有留下任何信息。Windows 上多半是缺少微软 VC++ 运行库，也可能被杀毒软件拦了。'
   return '推理引擎退出了。可以重新启动；反复出现的话，在「设置 → 查看运行日志」里看看最后几行，或者换一个小一点的模型。'

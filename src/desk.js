@@ -372,7 +372,7 @@ export class Desk {
         this.vramShort = null
         await this.server.stop()
         const short = (hw.gpu.kind === 'nvidia' ? vramShortage(fit, hw, (await vramUsedMB()) * 1024 * 1024) : null) || ramShortage(fit, hw, await availableBytes())
-        const start = layers => this.server.start({ exe, args: args(layers), port: settings.port, modelId: m.id, context: fit.context, signal, onStatus: s => { job.message = s } })
+        const start = layers => this.server.start({ exe, args: args(layers), port: settings.port, modelId: m.id, context: fit.context, bytes: m.files.reduce((n, f) => n + f.size, 0), signal, onStatus: s => { job.message = s } })
         // An AMD or Intel card whose driver cannot run the Vulkan build: the CPU still can, as it did before 0.1.2.
         let onCard = true
         const info = await start(gpuLayers).catch(async (err) => {

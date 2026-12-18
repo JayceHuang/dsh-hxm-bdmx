@@ -13,7 +13,7 @@ import { isCard, parseNvidiaSmi, parseRam, parseVramUsed, pickAdapter } from '..
 import { compactionRule, policyOf, setPolicy } from '../src/compact.js'
 import { providerRoute, statedWindow } from '../src/link.js'
 import { assetFor, ASSETS } from '../src/runtime.js'
-import { explain, serverArgs } from '../src/server.js'
+import { serverArgs } from '../src/server.js'
 
 const G = 1024 ** 3
 const mac = ram => ({ ramBytes: ram * G, gpu: { kind: 'apple', vramBytes: 0 } })
@@ -143,12 +143,6 @@ test('server arguments', () => {
   assert.ok(!b.includes('-ngl') && !b.includes('--reasoning'))
   assert.equal(b[b.indexOf('--load-mode') + 1], 'none')
   assert.ok(!a.includes('--load-mode'), 'a model that fits on the GPU keeps the default loading')
-})
-
-test('crash messages are explained in plain words', () => {
-  assert.match(explain('ggml_metal: error: Insufficient Memory'), /内存不够/)
-  assert.match(explain("llama_model_load: error loading model: unknown model architecture: 'qwen9'"), /版本太旧/)
-  assert.match(explain('0.09.840 W srv init', 'SIGKILL'), /意外关掉/)
 })
 
 test('provider route matches what llm-pi-ai expects', () => {
@@ -301,6 +295,7 @@ test('download resumes, verifies, falls back to the next source, and adopts loca
     const m = /bytes=(\d+)-/.exec(req.headers.range || '')
     const start = m ? Number(m[1]) : 0
     res.statusCode = m ? 206 : 200
+    if (m) res.setHeader('content-range', `bytes ${start}-${body.length - 1}/${body.length}`)
     res.end(body.subarray(start))
   })
   await new Promise(r => srv.listen(0, '127.0.0.1', r))
@@ -381,7 +376,7 @@ test('a source that crawls is dropped for the next one, and the download resumes
   const srv = createServer((req, res) => {
     const start = Number(/bytes=(\d+)-/.exec(req.headers.range || '')?.[1] || 0)
     ranges.push(`${req.url}@${start}`)
-    res.writeHead(start ? 206 : 200, { 'content-length': body.length - start })
+    res.writeHead(start ? 206 : 200, { 'content-length': body.length - start, ...(start ? { 'content-range': `bytes ${start}-${body.length - 1}/${body.length}` } : {}) })
     if (req.url === '/fast') return res.end(body.subarray(start))
     let at = start // the slow mirror drips 1 KB every 50 ms
     const t = setInterval(() => { if (at >= body.length || res.destroyed) { clearInterval(t); return res.end() } res.write(body.subarray(at, at + 1024)); at += 1024 }, 50)
