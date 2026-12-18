@@ -139,3 +139,16 @@ export function linkStatus(ctx) {
     isDefault: dm.provider === PROVIDER,
   }
 }
+
+/**
+ * The host link Desk uses: how the running model is made available to the app around it. Another host (WorkBuddy)
+ * passes its own object with the same shape.
+ */
+export function dshLink(ctx) {
+  return {
+    host: 'DSH',
+    status: () => linkStatus(ctx),
+    register: (info, opts) => registerModel(ctx, providerRoute(info), opts),
+    unregister: previousDefault => unregisterModel(ctx, previousDefault),
+  }
+}

@@ -1,0 +1,60 @@
+import assert from 'node:assert/strict'
+import { mkdtemp, readFile, stat, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { test } from 'node:test'
+import { fitModel } from '../src/fit.js'
+import { WB_CONTEXTS } from '../wb/daemon.js'
+import { MAX_OUTPUT, workbuddyLink } from '../wb/link.js'
+
+const info = { port: 18090, modelId: 'qwen3.5-4b-q4', name: '千问 3.5 · 4B', context: 65536 }
+const theirs = { id: 'deepseek', url: 'http://192.168.1.2:8000/v1/chat/completions', apiKey: 'k' }
+const setup = async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'wb-'))
+  const file = join(dir, 'models.json')
+  return { file, link: workbuddyLink(join(dir, 'entry.json'), file) }
+}
+const list = async file => JSON.parse(await readFile(file, 'utf8'))
+
+test('register keeps the user\'s models and replaces the entry we wrote before', async () => {
+  const { file, link } = await setup()
+  await writeFile(file, JSON.stringify([theirs]), { mode: 0o600 })
+  await link.register({ ...info, modelId: 'qwen3.5-2b-q4', port: 18080 }, {})
+  await link.register(info, { apiKey: 'secret' })
+  const l = await list(file)
+  assert.deepEqual(l.map(e => e.id), ['deepseek', 'qwen3.5-4b-q4'])
+  assert.equal(l[1].url, 'http://127.0.0.1:18090/v1/chat/completions')
+  assert.equal(l[1].apiKey, 'secret')
+  assert.equal(l[1].supportsToolCall, true)
+  assert.equal(l[1].maxInputTokens + l[1].maxOutputTokens, 65536)
+  assert.equal(l[1].maxOutputTokens, MAX_OUTPUT)
+  assert.equal((await stat(file)).mode & 0o777, 0o600, 'the file holds API keys: its permissions are kept')
+  assert.equal((await link.read()).registered, true)
+})
+
+test('a model the user added by hand is never ours, even with our id on this computer', async () => {
+  const { file, link } = await setup()
+  const mine = { id: 'qwen3.5-4b-q4', url: 'http://127.0.0.1:8080/v1/chat/completions', apiKey: 'x' }
+  await writeFile(file, JSON.stringify([theirs, mine]))
+  await link.register(info, {})
+  assert.deepEqual((await list(file)).map(e => e.url), [theirs.url, mine.url, 'http://127.0.0.1:18090/v1/chat/completions'])
+  await link.unregister()
+  assert.deepEqual(await list(file), [theirs, mine])
+  assert.equal((await link.read()).registered, false)
+})
+
+test('a damaged models.json is left alone', async () => {
+  const { file, link } = await setup()
+  await writeFile(file, '{not json')
+  await assert.rejects(link.register(info, {}))
+  assert.equal(await readFile(file, 'utf8'), '{not json')
+})
+
+test('a model that cannot reach WorkBuddy\'s 64K is not runnable', () => {
+  const hw = { ramBytes: 64 * 1024 ** 3, gpu: { kind: 'apple', vramBytes: 0 } }
+  const m = { residentBytes: 1e9, kvBytesPerToken: 1000, contextMax: 32768 }
+  const fit = fitModel(m, hw, 0, WB_CONTEXTS)
+  assert.equal(fit.level, 'no')
+  assert.equal(fit.context, 0)
+  assert.equal(fitModel({ ...m, contextMax: 131072 }, hw, 0, WB_CONTEXTS).context, 131072)
+})

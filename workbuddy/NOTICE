@@ -1,0 +1,27 @@
+本地模型（DeepSeek Harness 插件）
+Copyright 2026 木哥（黄小木）
+
+本项目由木哥（黄小木）开发，出自 bdmx.ai。
+项目主页：https://github.com/JayceHuang/dsh-hxm-bdmx
+网站：https://bdmx.ai
+
+This product was created by Muge (Huang Xiaomu), bdmx.ai.
+Source: https://github.com/JayceHuang/dsh-hxm-bdmx
+
+按照 Apache License 2.0 第 4 条，分发本项目或基于它修改的作品时，必须保留本文件的内容，
+并放在随作品分发的 NOTICE 文件、文档，或作品显示第三方声明的地方。
+
+Under section 4 of the Apache License 2.0, anyone who distributes this work or a work derived from it must keep the
+contents of this file, in a NOTICE file shipped with it, in its documentation, or wherever it shows third-party notices.
+
+----------------------------------------------------------------------------------------------------------------------
+第三方内容 / Third-party content
+
+- 厂商图标的形状取自 @lobehub/icons-static-svg（MIT License，Copyright LobeHub）。图标对应的商标归各自的权利人所有，
+  本项目只用来标明模型出自哪家。
+  Maker marks are drawn from @lobehub/icons-static-svg (MIT License, Copyright LobeHub). The marks belong to their
+  owners and are used only to say whose model a model is.
+- 推荐算法的思路参考了 Osmantic ODS 的模型选择逻辑（Apache License 2.0），没有使用其代码。
+  The memory-fit approach follows the idea of Osmantic ODS model selection (Apache License 2.0); no code was copied.
+- 运行模型用的推理引擎是 llama.cpp 的官方发布版本（MIT License），由插件在用户电脑上下载，不随本项目分发。
+  The inference engine is an official llama.cpp release (MIT License), downloaded on the user's computer, not shipped here.

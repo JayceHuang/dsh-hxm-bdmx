@@ -42,6 +42,7 @@
   "homepage": "https://github.com/JayceHuang/dsh-hxm-bdmx#readme",
   "scripts": {
     "build": "node scripts/build.mjs",
+    "build:wb": "node scripts/build-wb.mjs",
     "watch": "node scripts/build.mjs --watch",
     "test": "node --test test/*.test.js",
     "prepack": "npm run build"

@@ -15,7 +15,7 @@ export function searchRoots(env = process.env, home = homedir()) {
   }
 }
 
-export const SOURCE_LABEL = { lmstudio: 'LM Studio', ollama: 'Ollama', hf: 'Hugging Face 缓存', modelscope: '魔搭缓存' }
+export const SOURCE_LABEL = { lmstudio: 'LM Studio', ollama: 'Ollama', hf: 'Hugging Face 缓存', modelscope: '魔搭缓存', dsh: 'DSH 本地模型插件' }
 
 async function subdirs(dir) {
   try { return (await readdir(dir, { withFileTypes: true })).filter(e => e.isDirectory()).map(e => join(dir, e.name)) } catch { return [] }
@@ -51,6 +51,11 @@ export async function scanExisting(roots = searchRoots()) {
       for (const dir of hfBlobDirs) {
         const p = join(dir, sha)
         if (existsSync(p)) return { path: p, source: 'hf' }
+      }
+      // Another copy of this plugin (the DSH one, seen from WorkBuddy) keeps finished files under their hash.
+      for (const dir of roots.dsh || []) {
+        const p = join(dir, String(sha).toLowerCase())
+        if (/^[0-9a-f]{64}$/i.test(String(sha)) && existsSync(p)) return { path: p, source: 'dsh' }
       }
     }
     for (const root of roots.modelscope) {

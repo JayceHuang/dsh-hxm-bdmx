@@ -12,8 +12,8 @@ import { availableBytes, ramShortage } from './memory.js'
 import { detectHardware, vramUsedMB } from './hardware.js'
 import { Jobs, isRunningJob } from './jobs.js'
 import { findIn, Library, loadFamilies } from './library.js'
-import { locateModel, scanExisting } from './existing.js'
-import { linkStatus, providerRoute, registerModel, unregisterModel } from './link.js'
+import { locateModel, scanExisting, searchRoots } from './existing.js'
+import { dshLink } from './link.js'
 import { cancelMeasure, cancelSharing, measure, noteFailure, setSharing } from './measure.js'
 import { dataRoot, layout } from './paths.js'
 import { mergeCatalog, RemoteCatalog } from './remote.js'
@@ -30,9 +30,18 @@ const DISK_MARGIN = 2 * 1024 ** 3
 const sleep = ms => new Promise(r => setTimeout(r, ms))
 
 export class Desk {
-  constructor(ctx, { events = false } = {}) {
+  /**
+   * @param {any} ctx the DSH context (unused by another host)
+   * @param {{events?: boolean, link?: ReturnType<typeof dshLink>, contexts?: number[], roots?: any}} [opts]
+   *   link: where the running model is registered (DSH settings by default); contexts: the context sizes to try;
+   *   roots: where to look for model files other apps already downloaded
+   */
+  constructor(ctx, { events = false, link, contexts = CONTEXTS, roots } = {}) {
     this.ctx = ctx
     this.events = events // whether the anonymous counts (events.js) are sent: on in DSH, off for anything else
+    this.link = link || dshLink(ctx)
+    this.contexts = contexts
+    this.roots = roots
     /** When this host half was loaded: the page compares it with its own build time to spot a stale host. */
     this.startedAt = Date.now()
     this.paths = layout(dataRoot())
@@ -135,7 +144,7 @@ export class Desk {
 
   /** Models already on this computer in another app's folder. Scanned at most once a minute: the page polls state. */
   async existing(refresh = false) {
-    if (refresh || !this.scan || Date.now() - this.scan.at > 60_000) this.scan = { at: Date.now(), lookup: await scanExisting() }
+    if (refresh || !this.scan || Date.now() - this.scan.at > 60_000) this.scan = { at: Date.now(), lookup: await scanExisting(this.roots || searchRoots()) }
     return this.scan.lookup
   }
 
@@ -158,7 +167,7 @@ export class Desk {
       disk.set(m.id, { m, installed, found, missingBytes, fitsDisk })
     }
     // Not offered: a model waiting for a plugin update, and one taken off the list (kept only because it is installed).
-    const ranked = rankCatalog([...disk.values()].map(d => ({ ...d.m, unavailable: this.needsUpdate(d.m) || Boolean(d.m.retired) })), hw, m => disk.get(m.id).fitsDisk, settings.context)
+    const ranked = rankCatalog([...disk.values()].map(d => ({ ...d.m, unavailable: this.needsUpdate(d.m) || Boolean(d.m.retired) })), hw, m => disk.get(m.id).fitsDisk, settings.context, this.contexts)
     const models = []
     for (const r of ranked.rows) {
       const { installed, found, missingBytes, fitsDisk } = disk.get(r.id)
@@ -192,7 +201,7 @@ export class Desk {
       server: this.server.status(),
       // Set when the card or the memory was crowded at start, for as long as that same server process runs.
       vramShort: this.vramShort && this.vramShort.pid === this.server.status().pid ? { ...this.vramShort, pid: undefined } : null,
-      link: linkStatus(this.ctx),
+      link: this.link.status(),
       jobs: this.jobs.list(),
       freeBytes,
       diskTotalBytes: this.diskTotalBytes || 0, hostStartedAt: this.startedAt,
@@ -348,7 +357,8 @@ export class Desk {
       await this.lib.verify(m, { signal, onStatus: s => { job.message = s } })
       const hw = await detectHardware()
       let settings = await this.store.read()
-      const fit = fitModel(m, hw, settings.context)
+      const fit = fitModel(m, hw, settings.context, this.contexts)
+      if (!fit.context) throw new Error(fit.reason)
       if (!settings.apiKey) settings = await this.store.update({ apiKey: randomBytes(24).toString('hex') })
       const makeDefault = opts.makeDefault ?? settings.makeDefault
       const gpuLayers = hw.gpu.kind !== 'apple' && !hasCard(hw) ? 'none' : fit.level === 'slow' || fit.split ? 'auto' : 'all'
@@ -373,9 +383,9 @@ export class Desk {
           return start('none')
         })
         if (signal.aborted) throw new Error('已取消')
-        job.message = '正在接入 DSH'
+        job.message = `正在接入 ${this.link.host}`
         job.linking = true
-        const linked = await registerModel(this.ctx, providerRoute({ port: info.port, modelId: m.id, name: m.name, context: fit.context }), { makeDefault, apiKey: settings.apiKey })
+        const linked = await this.link.register({ port: info.port, modelId: m.id, name: m.name, context: fit.context }, { makeDefault, apiKey: settings.apiKey })
         // Saved before anything can throw: the rollback below gives the default back from this record, and without
         // it a start cancelled right here would leave DSH with no default model at all.
         // previousDefault is null when the default already was us (restart, model switch): keep the saved one.
@@ -386,7 +396,7 @@ export class Desk {
         if (short) this.vramShort = { ...short, pid: info.pid }
         // Measure the speed once per model. Not when crowded (card or memory) or after falling back to the CPU: far slower.
         else if (onCard) measure(this, m, info, fit).catch(() => {})
-        return linked.defaultError || `${m.name} 已启动，DSH 里可以用了`
+        return linked.defaultError || `${m.name} 已启动，${this.link.host} 里可以用了`
       } catch (err) {
         // Never leave a server holding memory that DSH cannot reach.
         await this.server.stop()
@@ -420,9 +430,9 @@ export class Desk {
   async releaseLink() {
     const settings = await this.store.read()
     try {
-      if (await unregisterModel(this.ctx, settings.previousDefault)) await this.store.update({ previousDefault: null })
+      if (await this.link.unregister(settings.previousDefault)) await this.store.update({ previousDefault: null })
     } catch (err) {
-      this.ctx.logger?.('local-model')?.warn?.(`unregister failed: ${err.message}`)
+      this.ctx?.logger?.('local-model')?.warn?.(`unregister failed: ${err.message}`)
     }
   }
 

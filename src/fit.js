@@ -79,12 +79,21 @@ export function level(needBytes, b, sparse = false) {
 
 const gb = bytes => Math.round((bytes / GiB) * 10) / 10
 
-/** Fit one model: the largest context that keeps the best level reachable at the smallest context we try. */
-export function fitModel(model, hw, wanted = 0) {
+/**
+ * Fit one model: the largest context that keeps the best level reachable at the smallest context we try.
+ * `allowed` is the host's list of contexts, largest first (WorkBuddy sends far more on its first turn than DSH).
+ */
+export function fitModel(model, hw, wanted = 0, allowed = CONTEXTS) {
   const b = budgets(hw)
   const max = model.contextMax || 131072
+  const usable = allowed.filter(c => c <= max)
+  // A model whose longest conversation is shorter than the host needs: not runnable here at all.
+  if (!usable.length) {
+    const reason = `这个模型最多只能记住 ${Math.round(max / 1024)}K，这里至少要 ${Math.round(allowed[allowed.length - 1] / 1024)}K`
+    return { level: 'no', label: LEVEL_LABEL.no, context: 0, split: false, needBytes: 0, budgetBytes: 0, reason }
+  }
   // `wanted`: the conversation length the user fixed in settings. It is taken as is, so the level may come out lower.
-  const contexts = CONTEXTS.includes(wanted) && wanted <= max ? [wanted] : CONTEXTS.filter(c => c <= max && (c <= 65536 || estimateBytes(model, c) <= b.fast * ROOMY_SHARE))
+  const contexts = usable.includes(wanted) ? [wanted] : usable.filter(c => c <= 65536 || estimateBytes(model, c) <= b.fast * ROOMY_SHARE)
   const floor = contexts[contexts.length - 1]
   const sparse = Boolean(model.sparse)
   const best = level(estimateBytes(model, floor), b, sparse)
@@ -134,9 +143,10 @@ export function vramShortage(fit, hw, usedBytes) {
  * @param {any} hw
  * @param {(m:any) => boolean} [fitsDisk]
  * @param {number} [wanted] conversation length fixed in settings, 0 for automatic
+ * @param {number[]} [contexts]
  */
-export function rankCatalog(models, hw, fitsDisk = () => true, wanted = 0) {
-  const rows = models.map(m => ({ ...m, fit: fitModel(m, hw, wanted) }))
+export function rankCatalog(models, hw, fitsDisk = () => true, wanted = 0, contexts = CONTEXTS) {
+  const rows = models.map(m => ({ ...m, fit: fitModel(m, hw, wanted, contexts) }))
   // The recommendation is an official build. The community "uncensored" builds get a pick of their own, made the
   // same way among themselves; whether it is shown is up to the caller (only once the user has turned them on).
   // When nothing fits in fast memory, every candidate runs on CPU or spills, and the first reply already takes a

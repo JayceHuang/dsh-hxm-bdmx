@@ -1,0 +1,16 @@
+{
+  "name": "bdmx",
+  "description": "bdmx.ai 本地模型插件",
+  "owner": {
+    "name": "木哥（黄小木）",
+    "url": "https://bdmx.ai"
+  },
+  "plugins": [
+    {
+      "name": "local-model",
+      "description": "本地模型：按电脑配置推荐能跑的开源模型，一键下载、启动，并加到 WorkBuddy 的模型列表。断网可用，对话不出电脑，不花积分。",
+      "source": "./workbuddy",
+      "category": "效率工具"
+    }
+  ]
+}

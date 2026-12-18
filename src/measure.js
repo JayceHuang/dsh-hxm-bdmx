@@ -93,7 +93,7 @@ async function pending(desk) {
       const model = desk.lib.catalog.find(x => x.id === id)
       if (!model) continue
       // At the length it ran with; a failure has none on record, so the length fixed in settings (0: automatic).
-      const fit = fitModel(model, hw, entry.context || s.context)
+      const fit = fitModel(model, hw, entry.context || s.context, desk.contexts)
       const isBench = table === 'bench'
       out.push({
         table, id, at: entry.at,

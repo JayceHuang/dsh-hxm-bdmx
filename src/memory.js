@@ -67,7 +67,7 @@ export async function startShortage(desk, id, { detect = detectHardware, avail =
     const running = desk.server.status()
     const held = running.running && running.rest !== 'resting' ? ramNeed(fitModel(desk.lib.model(running.modelId), hw, running.context), hw) : 0
     const free = await avail()
-    return free === null ? null : ramShortage(fitModel(desk.lib.model(id), hw, wanted), hw, free + held)
+    return free === null ? null : ramShortage(fitModel(desk.lib.model(id), hw, wanted, desk.contexts), hw, free + held)
   } catch {
     return null
   }

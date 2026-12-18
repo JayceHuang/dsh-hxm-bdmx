@@ -1,0 +1,12 @@
+#!/bin/sh
+# Run the plugin with the Node that WorkBuddy ships (its folder is listed in WORKBUDDY_EXTRA_PATHS), else the one on PATH.
+set -e
+find_node() (
+  IFS=:
+  for d in ${WORKBUDDY_EXTRA_PATHS:-}; do
+    if [ -n "$d" ] && [ -x "$d/node" ]; then echo "$d/node"; exit 0; fi
+  done
+  command -v node || exit 1
+)
+NODE=$(find_node) || { echo "local-model: node not found" >&2; exit 127; }
+exec "$NODE" "$@"

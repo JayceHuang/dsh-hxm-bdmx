@@ -1,0 +1,20 @@
+{
+  "name": "local-model",
+  "version": "0.1.10",
+  "description": "本地模型：按电脑配置推荐能跑的开源模型（千问等），一键从魔搭下载、启动，并加到 WorkBuddy 的模型列表。断网可用，对话不出电脑，不花积分。",
+  "author": {
+    "name": "木哥（黄小木）",
+    "url": "https://bdmx.ai"
+  },
+  "homepage": "https://github.com/JayceHuang/dsh-hxm-bdmx",
+  "repository": "https://github.com/JayceHuang/dsh-hxm-bdmx",
+  "license": "Apache-2.0",
+  "keywords": [
+    "本地模型",
+    "local-llm",
+    "llama.cpp",
+    "qwen",
+    "离线"
+  ],
+  "category": "效率工具"
+}
