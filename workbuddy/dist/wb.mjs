@@ -1621,6 +1621,88 @@ function locateModel(m, lookup) {
   return { files, source: main, label: SOURCE_LABEL[main] };
 }
 
+// src/compact.js
+var SERVICE = "compaction";
+var THRESHOLD_RATIO = 0.75;
+var HEADROOM_TOKENS = 4096;
+var RETAIN_TOKENS = 4096;
+function policyOf(provider, model, context) {
+  if (!(context >= 65536)) return null;
+  return {
+    provider,
+    model,
+    thresholdRatio: THRESHOLD_RATIO,
+    headroomTokens: HEADROOM_TOKENS,
+    // The longest summary; unset it would follow the headroom, which a thinking model can use up before it writes one.
+    maxTokens: REPLY_TOKENS,
+    retainTokens: RETAIN_TOKENS
+  };
+}
+function services(ctx) {
+  const found = [];
+  const store = ctx?.reflect?.store;
+  if (!store) return found;
+  for (const key of Object.getOwnPropertySymbols(store)) {
+    const impl = store[key];
+    if (impl?.name === SERVICE && impl.value) found.push(impl.value);
+  }
+  return found;
+}
+var takesPolicies = (service) => Array.isArray(service.config?.modelPolicies);
+function withPolicy(config, provider, policy) {
+  const others = config.modelPolicies.filter((p) => p.provider !== provider);
+  return Object.freeze({ ...config, modelPolicies: Object.freeze(policy ? [...others, Object.freeze({ ...policy })] : others) });
+}
+function setPolicy(ctx, provider, policy) {
+  let all = [];
+  let before = [];
+  try {
+    all = services(ctx);
+    before = all.map((service) => service.config);
+    const everywhere = all.length > 0 && all.every(takesPolicies);
+    for (const service of all.filter(takesPolicies)) service.config = withPolicy(service.config, provider, everywhere ? policy : null);
+    return everywhere && Boolean(policy);
+  } catch (err) {
+    all.forEach((service, i) => {
+      try {
+        service.config = before[i];
+      } catch {
+      }
+    });
+    ctx?.logger?.("local-model")?.warn?.(`compaction rule not set: ${err.message}`);
+    return false;
+  }
+}
+function compactionRule(ctx, provider) {
+  let policy = null;
+  const fill = () => {
+    if (!policy) return;
+    try {
+      for (const service of services(ctx).filter(takesPolicies)) {
+        if (!service.config.modelPolicies.some((p) => p.provider === provider && p.model === policy.model)) service.config = withPolicy(service.config, provider, policy);
+      }
+    } catch (err) {
+      ctx?.logger?.("local-model")?.warn?.(`compaction rule not added to a new service: ${err.message}`);
+    }
+  };
+  ctx?.on?.("session/event", (_session, event) => {
+    if (event?.type === "turn/start") fill();
+  });
+  return {
+    /** @returns {boolean} whether DSH shortens by our rule now, so the route may state the real window */
+    use(model, context) {
+      policy = policyOf(provider, model, context);
+      const set = setPolicy(ctx, provider, policy);
+      if (!set) policy = null;
+      return set;
+    },
+    drop() {
+      policy = null;
+      setPolicy(ctx, provider, null);
+    }
+  };
+}
+
 // src/link.js
 var PROVIDER = "local-model";
 var KEY_ENV = "DSH_LOCAL_MODEL_KEY";
@@ -1642,13 +1724,13 @@ var DSH_HEADROOM = 65536;
 function statedWindow(context) {
   return context >= 65536 ? Math.floor(context * 0.75) + REPLY_TOKENS + DSH_HEADROOM : context;
 }
-function providerRoute({ port, modelId, name, context }) {
+function providerRoute({ port, modelId, name, context, real = false }) {
   return {
     displayName: "\u672C\u5730\u6A21\u578B",
     api: "openai-completions",
     baseURL: `http://127.0.0.1:${port}/v1`,
     apiKeyEnv: KEY_ENV,
-    models: [{ id: modelId, name, contextWindow: statedWindow(context), maxTokens: REPLY_TOKENS, reasoningEfforts: false }]
+    models: [{ id: modelId, name, contextWindow: real ? context : statedWindow(context), maxTokens: REPLY_TOKENS, reasoningEfforts: false }]
   };
 }
 function settingsOf(ctx) {
@@ -1715,11 +1797,15 @@ function linkStatus(ctx) {
   };
 }
 function dshLink(ctx) {
+  const compaction = compactionRule(ctx, PROVIDER);
   return {
     host: "DSH",
     status: () => linkStatus(ctx),
-    register: (info, opts) => registerModel(ctx, providerRoute(info), opts),
-    unregister: (previousDefault) => unregisterModel(ctx, previousDefault)
+    register: (info, opts) => registerModel(ctx, providerRoute({ ...info, real: compaction.use(info.modelId, info.context) }), opts),
+    unregister: (previousDefault) => {
+      compaction.drop();
+      return unregisterModel(ctx, previousDefault);
+    }
   };
 }
 
@@ -3793,7 +3879,7 @@ async function callTool(daemon, name, args2 = {}) {
 }
 
 // wb/main.js
-var VERSION = true ? "0.1.10" : "dev";
+var VERSION = true ? "0.1.11" : "dev";
 function serveMcp() {
   const daemon = new DaemonClient(fileURLToPath2(import.meta.url));
   daemon.ensure().catch((err) => process.stderr.write(`${err.message}
@@ -3810,7 +3896,7 @@ function serveMcp() {
           protocolVersion: params?.protocolVersion || "2025-06-18",
           capabilities: { tools: {} },
           serverInfo: { name: "local-model", version: VERSION },
-          instructions: "\u672C\u5730\u6A21\u578B\uFF1A\u5728\u8FD9\u53F0\u7535\u8111\u4E0A\u4E0B\u8F7D\u3001\u542F\u52A8\u5F00\u6E90\u5927\u6A21\u578B\uFF08\u5343\u95EE\u7B49\uFF09\uFF0C\u5E76\u52A0\u5230 WorkBuddy \u7684\u6A21\u578B\u5217\u8868\u3002"
+          instructions: "\u672C\u5730\u6A21\u578B\uFF1A\u5728\u8FD9\u53F0\u7535\u8111\u4E0A\u4E0B\u8F7D\u3001\u542F\u52A8\u5F00\u6E90\u5927\u6A21\u578B\uFF08\u5343\u95EE\u7B49\uFF09\uFF0C\u5E76\u52A0\u5230 WorkBuddy \u7684\u6A21\u578B\u5217\u8868\u3002\u8FD9\u4E9B\u662F\u5DE5\u5177\uFF0C\u4E0D\u662F\u547D\u4EE4\u884C\u547D\u4EE4\uFF1A\u770B\u4E0D\u5230\u65F6\u5148\u7528 ToolSearch \u641C local_model \u52A0\u8F7D\uFF0C\u518D\u76F4\u63A5\u8C03\u7528\u3002"
         });
       case "tools/list":
         return reply(id, { tools: TOOLS });

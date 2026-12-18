@@ -172,7 +172,7 @@ Windows 上要留意两点：
 同一套模型清单和下载、启动逻辑，也做成了 WorkBuddy 插件，在对话里说一句就能装。
 
 1. 打开 WorkBuddy，左边栏点「专家·技能·连接器」，上面点「技能」，下面点「套件」，再点最右边的「+」（添加市场）。
-2. 市场源填 `JayceHuang/dsh-hxm-bdmx`，提交后在「bdmx」分组里点 `local-model` 右边的「+」安装。
+2. 市场源填 `https://bdmx.ai/workbuddy/local-model.zip`（能上 GitHub 的也可以填 `JayceHuang/dsh-hxm-bdmx`，国内常连不上），提交后在「bdmx」分组里点 `local-model` 右边的「+」安装。之后 WorkBuddy 每次启动会检查新版本，一天最多一次。
 3. 新建任务，对 WorkBuddy 说「帮我装一个本地模型」。它会看你的电脑配置、推荐一个模型并在后台下载启动，好了之后告诉你去哪里选。
 4. 点输入框右下角的模型名，在「自定义模型」里选「本地模型 · 模型名」，之后的对话就在这台电脑上运行。
 
@@ -183,7 +183,8 @@ Windows 上要留意两点：
 - 模型文件放在 `~/.bdmx/workbuddy-local-model`。电脑里已经用 DSH 版下过的模型会被认出来，直接导入，不用重新下载。
 - 关掉 WorkBuddy 时模型一起关掉；下次新建对话时自动启动上次用的模型，等它读进内存再发消息。
 - WorkBuddy 5.13 起自带一个本地模型（Mac 要 32G 以上内存，Windows 要指定的高端显卡），两个可以同时装，互不影响。
-- 目前只在 Mac 上实测过，Windows 和 Linux 的代码路径写好了但还没实测。
+- 实测过 Mac（M5 Pro 64G）和 Windows（RTX 5070 Ti 16G）；Linux 的代码路径写好了但还没实测。
+- 小模型偶尔不会调用插件的工具（把工具名当命令行去执行）。遇到时对它说「先用 ToolSearch 搜 local_model 再调用」，或者换回云端模型来装。
 
 ## 一键体检
 
@@ -331,8 +332,11 @@ DeepSeek Harness 启动时和打开本地模型页面时，问一下这个插件
 npm install
 npm run build   # 打包浏览器端到 dist/client.js
 npm run build:wb   # 打包 WorkBuddy 插件到 workbuddy/（wb/ 加上共用的 src/）
+npm run pack:wb    # 把已提交的 WorkBuddy 市场打成 workbuddy-local-model.zip
 npm test        # 单元测试
 ```
+
+发布 WorkBuddy 版：提交推送后运行 `npm run pack:wb`，把生成的 zip 换掉 bdmx-site 仓库里的 `public/workbuddy/local-model.zip` 并部署。国内用户从这个地址更新，不换就收不到新版本。
 
 本地调试（不碰你真实的 `~/.dsh`）：
 

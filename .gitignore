@@ -2,3 +2,4 @@ node_modules/
 *.log
 .DS_Store
 docs/design-preview/
+workbuddy-local-model.zip

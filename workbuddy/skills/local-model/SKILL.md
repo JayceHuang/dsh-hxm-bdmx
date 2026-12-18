@@ -9,7 +9,9 @@ description: 在这台电脑上装、启动、停止本地大模型（千问等�
 
 ## 工具
 
-都来自 `local-model` 这个 MCP 服务：
+都来自 `local-model` 这个 MCP 服务，完整名字是 `mcp__local-model__` 加工具名，比如 `mcp__local-model__local_model_overview`。
+
+怎么调用：它们是工具，不是命令行命令，不要放进终端执行。看不到它们时，先用 ToolSearch 搜 `local_model` 把工具加载出来，再像别的工具一样直接调用。没调用成功就说没查到，不要自己猜电脑配置。
 
 - `local_model_overview`：电脑配置、每个模型在这台电脑上能不能跑、推荐哪个、已下载哪些、正在运行什么。任何本地模型的问题先调它。
 - `local_model_setup`：一步装好并启动（已下载就启动，电脑里有就导入，否则从魔搭下载，完成后自动启动并加到 WorkBuddy 的模型列表）。不填 `model_id` 用推荐的。

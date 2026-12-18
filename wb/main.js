@@ -25,7 +25,7 @@ function serveMcp() {
           protocolVersion: params?.protocolVersion || '2025-06-18',
           capabilities: { tools: {} },
           serverInfo: { name: 'local-model', version: VERSION },
-          instructions: '本地模型：在这台电脑上下载、启动开源大模型（千问等），并加到 WorkBuddy 的模型列表。',
+          instructions: '本地模型：在这台电脑上下载、启动开源大模型（千问等），并加到 WorkBuddy 的模型列表。这些是工具，不是命令行命令：看不到时先用 ToolSearch 搜 local_model 加载，再直接调用。',
         })
       case 'tools/list':
         return reply(id, { tools: TOOLS })
