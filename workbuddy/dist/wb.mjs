@@ -6,10 +6,11 @@ import { fileURLToPath as fileURLToPath2 } from "node:url";
 import { spawn as spawn4 } from "node:child_process";
 import { openSync } from "node:fs";
 import { mkdir as mkdir10, readFile as readFile9 } from "node:fs/promises";
-import { join as join14 } from "node:path";
+import { join as join15 } from "node:path";
 
 // src/paths.js
 import { spawn } from "node:child_process";
+import { rename as fsRename } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -32,6 +33,21 @@ function layout(root) {
     logs: join(root, "logs"),
     state: join(root, "state.json")
   };
+}
+var BUSY = /* @__PURE__ */ new Set(["EPERM", "EACCES", "EBUSY"]);
+async function rename(from, to, { platform: platform2 = process.platform, op = fsRename, limitMs = 3e4, wait = (ms) => new Promise((r) => setTimeout(r, ms)) } = {}) {
+  let delay = 50;
+  let waited = 0;
+  for (; ; ) {
+    try {
+      return await op(from, to);
+    } catch (err) {
+      if (platform2 !== "win32" || !BUSY.has(err?.code) || waited >= limitMs) throw err;
+      await wait(delay);
+      waited += delay;
+      delay = Math.min(delay * 2, 1e3);
+    }
+  }
 }
 function runCapture(cmd, args2, opts = {}) {
   return new Promise((resolveRun) => {
@@ -64,22 +80,56 @@ function runCapture(cmd, args2, opts = {}) {
 
 // wb/daemon.js
 import { randomBytes as randomBytes2 } from "node:crypto";
-import { mkdir as mkdir9, open as open3, readFile as readFile8, rename as rename10, rm as rm8, stat as stat7, writeFile as writeFile7 } from "node:fs/promises";
+import { mkdir as mkdir9, open as open2, readFile as readFile8, rename as rename3, rm as rm7, stat as stat8, writeFile as writeFile7 } from "node:fs/promises";
 import { createServer as createServer2 } from "node:http";
-import { homedir as homedir4 } from "node:os";
-import { join as join13 } from "node:path";
+import { homedir as homedir5 } from "node:os";
+import { join as join14 } from "node:path";
 
 // src/desk.js
 import { randomBytes } from "node:crypto";
-import { existsSync as existsSync8 } from "node:fs";
-import { stat as stat5, statfs } from "node:fs/promises";
-import { basename as basename4, dirname as dirname6, join as join8 } from "node:path";
+import { dirname as dirname8, join as join9 } from "node:path";
+
+// src/disk.js
+import { existsSync } from "node:fs";
+import { stat, statfs } from "node:fs/promises";
+import { basename, dirname as dirname2 } from "node:path";
+var DISK_MARGIN = 2 * 1024 ** 3;
+function existing(dir) {
+  while (!existsSync(dir) && dirname2(dir) !== dir) dir = dirname2(dir);
+  return dir;
+}
+async function diskSpace(dir) {
+  try {
+    const s = await statfs(existing(dir));
+    return { free: s.bavail * s.bsize, total: s.blocks * s.bsize };
+  } catch {
+    return null;
+  }
+}
+async function sameDisk(a, b) {
+  const [x, y] = await Promise.all([a, b].map((dir) => stat(existing(dir)).catch(() => null)));
+  return Boolean(x && y) && x.dev === y.dev;
+}
+async function importBytes(root, m, found) {
+  const here = (await stat(existing(root)).catch(() => null))?.dev;
+  let n = 0;
+  for (const f of m.files) {
+    const st = await stat(found.files[basename(f.path)]).catch(() => null);
+    if (!st || st.dev !== here) n += f.size;
+  }
+  return n;
+}
+function assertRoom(free, need, verb) {
+  if (free !== null && need > 0 && need > free - DISK_MARGIN) {
+    throw Object.assign(new Error(`\u786C\u76D8\u7A7A\u95F4\u4E0D\u591F\uFF1A\u8FD8\u8981${verb}\u7EA6 ${(need / 1024 ** 3).toFixed(1)}G\uFF0C\u5269\u4F59\u7EA6 ${(free / 1024 ** 3).toFixed(1)}G\u3002\u817E\u51FA\u7A7A\u95F4\u540E\u518D\u8BD5\uFF0C\u6216\u8005\u6362\u4E00\u4E2A\u5C0F\u4E00\u70B9\u7684\u6A21\u578B\u3002`), { status: 400 });
+  }
+}
 
 // src/download.js
 import { createHash } from "node:crypto";
-import { createReadStream, createWriteStream, existsSync } from "node:fs";
-import { copyFile, link, mkdir, rename, rm, stat } from "node:fs/promises";
-import { dirname as dirname2, join as join2 } from "node:path";
+import { createReadStream, createWriteStream, existsSync as existsSync2 } from "node:fs";
+import { copyFile, link, mkdir, rm, stat as stat2 } from "node:fs/promises";
+import { dirname as dirname3, join as join2 } from "node:path";
 import { pipeline } from "node:stream/promises";
 var STALL_MS = 6e4;
 var SLOW = { windowMs: 3e4, minBytes: 3e4 * 256 };
@@ -88,7 +138,7 @@ function modelSources(repo, path, revision = "master", source = "modelscope", ow
   const p = path.split("/").map(encodeURIComponent).join("/");
   if (source === "hf") {
     return [
-      ...own.map((base) => ({ name: `\u4F60\u7684\u4E0B\u8F7D\u6E90 ${new URL(base).host}`, url: `${base}/${repo}/resolve/${revision}/${p}` })),
+      ...own.map((base) => ({ own: true, name: `\u4F60\u7684\u4E0B\u8F7D\u6E90 ${new URL(base).host}`, url: `${base}/${repo}/resolve/${revision}/${p}` })),
       { name: "HF \u955C\u50CF", url: `https://hf-mirror.com/${repo}/resolve/${revision}/${p}` },
       { name: "Hugging Face", url: `https://huggingface.co/${repo}/resolve/${revision}/${p}` }
     ];
@@ -105,10 +155,15 @@ function blobPath(blobsDir, sha256) {
 }
 async function sizeOf(file) {
   try {
-    return (await stat(file)).size;
+    return (await stat2(file)).size;
   } catch {
     return 0;
   }
+}
+async function dropPart(part, onBytes) {
+  const n = await sizeOf(part);
+  await rm(part, { force: true });
+  if (n) onBytes?.(-n);
 }
 async function hashFile(file, { signal, onBytes } = {}) {
   const hash = createHash("sha256");
@@ -153,7 +208,10 @@ async function fetchInto(url, part, memo, { size, signal, onBytes, onVerify, slo
   const both = AbortSignal.any([signal, stalled.signal, tooSlow.signal]);
   try {
     const res = await fetch(url, { headers: offset ? { range: `bytes=${offset}-` } : {}, redirect: "follow", signal: both });
-    if (res.status === 416) return;
+    if (res.status === 416) {
+      if (!size || offset >= size) return;
+      throw Object.assign(new Error("\u8FD9\u4E2A\u4E0B\u8F7D\u6E90\u63A5\u4E0D\u4E0A\u5DF2\u4E0B\u8F7D\u7684\u90E8\u5206\uFF0C\u6362\u4E0B\u4E00\u4E2A"), { noResume: true });
+    }
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const range = res.status === 206 ? rangeOf(res) : null;
     if (size && range?.total && range.total !== size) {
@@ -170,7 +228,7 @@ async function fetchInto(url, part, memo, { size, signal, onBytes, onVerify, slo
       throw Object.assign(new Error("\u8FD9\u4E2A\u4E0B\u8F7D\u6E90\u63A5\u4E0D\u4E0A\u5DF2\u4E0B\u8F7D\u7684\u90E8\u5206\uFF0C\u6362\u4E0B\u4E00\u4E2A"), { noResume: true });
     }
     if (offset && res.status !== 206) {
-      await rm(part, { force: true });
+      await dropPart(part, onBytes);
       offset = 0;
       memo.hash = createHash("sha256");
       memo.bytes = 0;
@@ -196,6 +254,7 @@ async function fetchInto(url, part, memo, { size, signal, onBytes, onVerify, slo
   }
 }
 var locks = /* @__PURE__ */ new Map();
+var isLocked = (key) => locks.has(key);
 async function withLock(key, signal, onWait, fn2) {
   if (signal.aborted) throw new Error("\u5DF2\u53D6\u6D88");
   while (locks.has(key)) {
@@ -215,7 +274,7 @@ async function withLock(key, signal, onWait, fn2) {
 }
 async function ensureBlob(o) {
   const target = blobPath(o.blobsDir, o.sha256);
-  return withLock(target, o.signal, () => o.onSource?.("\u53E6\u4E00\u4E2A\u4E0B\u8F7D\u4EFB\u52A1"), async () => existsSync(target) ? target : fetchBlob(o, target));
+  return withLock(target, o.signal, () => o.onSource?.("\u53E6\u4E00\u4E2A\u4E0B\u8F7D\u4EFB\u52A1"), async () => existsSync2(target) ? target : fetchBlob(o, target));
 }
 async function fetchBlob(o, target) {
   await mkdir(o.blobsDir, { recursive: true });
@@ -226,6 +285,7 @@ async function fetchBlob(o, target) {
   const noResume = /* @__PURE__ */ new Set();
   const memo = { bytes: 0, hash: null };
   for (let round = 0; round < ROUNDS; round++) {
+    lastError = null;
     for (const [i, source] of o.sources.entries()) {
       if (mismatched.has(source.name)) continue;
       const slow = round === 0 && o.sources.slice(i + 1).some((s) => !mismatched.has(s.name)) ? o.slow ?? SLOW : null;
@@ -236,12 +296,12 @@ async function fetchBlob(o, target) {
         await fetchInto(source.url, part, memo, { size: o.size, signal: o.signal, onBytes: o.onBytes, slow, onVerify: (on) => o.onSource?.(on ? "\u6838\u5BF9\u6587\u4EF6" : source.name) });
       } catch (err) {
         if (o.signal.aborted) throw err;
-        lastError = err;
+        lastError = tellingError(lastError, err);
         if (err.mismatch) mismatched.add(source.name);
         if (err.noResume) {
           noResume.add(source.name);
           if (o.sources.every((x) => mismatched.has(x.name) || noResume.has(x.name))) {
-            await rm(part, { force: true });
+            await dropPart(part, o.onBytes);
             noResume.clear();
           }
         }
@@ -254,7 +314,7 @@ async function fetchBlob(o, target) {
       }
       const digest = memo.bytes === got ? memo.hash.copy().digest("hex") : await hashFile(part, { signal: o.signal });
       if (got !== o.size || digest !== o.sha256.toLowerCase()) {
-        await rm(part, { force: true });
+        await dropPart(part, o.onBytes);
         if (before > 0 && !restarted.has(source.name)) {
           restarted.add(source.name);
           lastError = new Error("\u7EED\u4F20\u7684\u6587\u4EF6\u5BF9\u4E0D\u4E0A\uFF0C\u4ECE\u5934\u91CD\u65B0\u4E0B\u8F7D");
@@ -272,30 +332,38 @@ async function fetchBlob(o, target) {
   if (mismatched.size === o.sources.length) throw new Error("\u6A21\u578B\u6587\u4EF6\u5728\u4E0A\u6E38\u88AB\u66F4\u65B0\u4E86\uFF0C\u548C\u63D2\u4EF6\u8BB0\u5F55\u7684\u7248\u672C\u5BF9\u4E0D\u4E0A\u3002\u8BF7\u66F4\u65B0\u63D2\u4EF6\u540E\u518D\u4E0B\u8F7D\u3002");
   throw new Error(`\u4E0B\u8F7D\u5931\u8D25\uFF1A${plainNetError(lastError)}`);
 }
+var tellingError = (before, err) => before && err?.message === "fetch failed" ? before : err;
 function plainNetError(err) {
   const msg = String(err?.message || "");
   const code = String(err?.cause?.code || "");
   if (!msg) return "\u6240\u6709\u4E0B\u8F7D\u6E90\u90FD\u4E0D\u53EF\u7528";
   if (msg === "fetch failed" || /ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ECONNRESET|ETIMEDOUT|UND_ERR/.test(code)) return "\u8FDE\u4E0D\u4E0A\u4E0B\u8F7D\u670D\u52A1\u5668\uFF0C\u8BF7\u68C0\u67E5\u7F51\u7EDC\u540E\u91CD\u8BD5\uFF08\u5DF2\u4E0B\u8F7D\u7684\u90E8\u5206\u4F1A\u4FDD\u7559\uFF09";
+  if (err.code === "ENOSPC") return "\u786C\u76D8\u6EE1\u4E86\uFF0C\u817E\u51FA\u7A7A\u95F4\u540E\u91CD\u8BD5";
+  if (msg === "HTTP 429") return "\u4E0B\u8F7D\u670D\u52A1\u5668\u5ACC\u8BF7\u6C42\u592A\u591A\uFF0C\u6682\u65F6\u4E0D\u7ED9\u4E0B\uFF0C\u8FC7\u51E0\u5206\u949F\u518D\u8BD5";
   if (/^HTTP (403|404|410)$/.test(msg)) return `\u4E0B\u8F7D\u5730\u5740\u5931\u6548\u4E86\uFF08${msg}\uFF09\uFF0C\u8BF7\u66F4\u65B0\u63D2\u4EF6\u540E\u518D\u8BD5`;
   return msg;
 }
-async function placeBlob(blob, dest) {
-  await mkdir(dirname2(dest), { recursive: true });
+async function placeBlob(blob, dest, onCopy) {
+  await mkdir(dirname3(dest), { recursive: true });
   await rm(dest, { force: true });
   try {
     await link(blob, dest);
   } catch {
-    await copyFile(blob, dest);
+    onCopy?.();
+    await copyFile(blob, `${dest}.copy`).catch((err) => {
+      throw err.code === "ENOSPC" ? new Error(plainNetError(err)) : err;
+    });
+    await rename(`${dest}.copy`, dest);
   }
 }
-async function adoptFile(file, { blobsDir, sha256s, size, signal, onBytes }) {
+async function adoptFile(file, { blobsDir, sha256s, size, signal, onBytes, onCopy }) {
   const accepted2 = sha256s.map((h) => h.toLowerCase());
   if (await sizeOf(file) !== size) return null;
   const digest = await hashFile(file, { signal, onBytes });
   if (!accepted2.includes(digest)) return null;
   await mkdir(blobsDir, { recursive: true });
-  await placeBlob(file, blobPath(blobsDir, digest));
+  await placeBlob(file, blobPath(blobsDir, digest), onCopy);
+  signal?.throwIfAborted();
   return digest;
 }
 function parseSources(list) {
@@ -883,6 +951,15 @@ function ramNeed(fit, hw) {
   const shared = hw?.gpu?.kind === "apple" || hw?.gpu?.unified || !hasCard(hw);
   return shared ? fit.needBytes : Math.max(0, fit.needBytes - budgets(hw).fast);
 }
+var PROMPT_CACHE_MAX_MIB = 8192;
+var PROMPT_CACHE_MIN_MIB = 512;
+function promptCacheMiB(fit, hw) {
+  const ram = hw?.ramBytes || 0;
+  if (!fit || fit.level === "no" || !ram) return 0;
+  const shared = hw?.gpu?.kind === "apple" || hw?.gpu?.unified || !hasCard(hw);
+  const room = (shared ? ram - systemReserve(ram) : budgets(hw).spill) - ramNeed(fit, hw);
+  return Math.max(PROMPT_CACHE_MIN_MIB, Math.min(PROMPT_CACHE_MAX_MIB, Math.floor(room / (1024 * 1024))));
+}
 function ramShortage(fit, hw, availBytes) {
   const planned = ramNeed(fit, hw);
   if (!(planned > 0) || !(availBytes > 0)) return null;
@@ -938,12 +1015,12 @@ var Jobs = class {
   }
   /**
    * Start a job unless one with the same key is already running.
-   * @param {{key:string, kind:string, label:string, target?:string, autoStart?:boolean}} meta
+   * @param {{key:string, kind:string, label:string, target?:string, autoStart?:boolean, via?:string}} meta
    * @param {(job:any, signal:AbortSignal) => Promise<string|void>} run resolves with an optional final message
    */
   start(meta, run) {
-    const existing = this.active(meta.key);
-    if (existing) return existing;
+    const existing2 = this.active(meta.key);
+    if (existing2) return existing2;
     const job = {
       id: randomUUID3(),
       key: meta.key,
@@ -951,8 +1028,13 @@ var Jobs = class {
       label: meta.label,
       target: meta.target || "",
       // autoStart: the model starts by itself when this job is done. linking: the server is up and DSH is being told.
+      // via: the way the user picked for a download, so a retry takes the same one. waiting: for the user, not at work.
+      // arrived: the file the user fetches is here and being checked, so the page need not say how to fetch it any more.
       autoStart: Boolean(meta.autoStart),
       linking: false,
+      via: meta.via || "",
+      waiting: false,
+      arrived: false,
       status: "running",
       message: "\u51C6\u5907\u4E2D",
       done: 0,
@@ -1009,170 +1091,232 @@ var Jobs = class {
 
 // src/library.js
 import { existsSync as existsSync4, readFileSync as readFileSync3 } from "node:fs";
-import { readdir, readFile as readFile3, rename as rename5, rm as rm4, stat as stat4, writeFile as writeFile3 } from "node:fs/promises";
-import { basename, join as join3 } from "node:path";
+import { readdir as readdir2, readFile as readFile3, rm as rm3, stat as stat5, writeFile as writeFile3 } from "node:fs/promises";
+import { basename as basename2, join as join4 } from "node:path";
 
-// src/patch.js
-import { createReadStream as createReadStream2, createWriteStream as createWriteStream2, existsSync as existsSync2 } from "node:fs";
-import { open, rename as rename2, rm as rm2, stat as stat2 } from "node:fs/promises";
-import { pipeline as pipeline2 } from "node:stream/promises";
-var PARALLEL = 16;
-var PIECE = 2 << 20;
-var ROUNDS2 = 3;
-var STALL_MS2 = 6e4;
-var rangeBytes = (b) => b.ranges.reduce((a, [, len]) => a + len, 0);
-async function sizeOf2(file) {
-  try {
-    return (await stat2(file)).size;
-  } catch {
-    return 0;
-  }
+// src/quark.js
+import { readdir, stat as stat3 } from "node:fs/promises";
+import { homedir as homedir2 } from "node:os";
+import { dirname as dirname4, join as join3 } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+var FREE_DRIVE = 10 * GiB;
+var UNDER_WAY = /\.(qkdownloading|downloading|crdownload)$/;
+var isShare = (v) => typeof v === "string" && /^https:\/\/pan\.quark\.cn\/s\/[0-9a-zA-Z]{6,40}(\?pwd=[0-9a-zA-Z]{4})?$/.test(v);
+var shareNeeds = (bytes) => `\u8981\u5148\u88C5\u597D\u5938\u514B\u7F51\u76D8\u7684\u5BA2\u6237\u7AEF\uFF0C\u7F51\u9875\u548C\u5BA2\u6237\u7AEF\u767B\u5F55\u540C\u4E00\u4E2A\u8D26\u53F7\u3002\u6587\u4EF6\u4F1A\u5148\u5B58\u8FDB\u4F60\u81EA\u5DF1\u7684\u7F51\u76D8\uFF0C\u8981\u6709 ${(bytes / GiB).toFixed(1)}G \u7684\u7A7A\u4F4D\uFF1A\u6CA1\u6709\u4F1A\u5458\u7684\u7F51\u76D8\u4E00\u5171 10G\uFF0C${bytes > FREE_DRIVE ? "\u653E\u4E0D\u4E0B\u8FD9\u4E2A\u6A21\u578B\u3002" : "\u653E\u5F97\u4E0B\uFF0C\u4F46\u4E0B\u8F7D\u4F1A\u88AB\u5938\u514B\u9650\u901F\u3002"}`;
+var asked;
+async function downloads() {
+  const usual = join3(homedir2(), "Downloads");
+  if (!isWin) return usual;
+  asked ??= runCapture("powershell", ["-NoProfile", "-Command", "[Console]::OutputEncoding=[Text.Encoding]::UTF8;(New-Object -ComObject Shell.Application).NameSpace('shell:Downloads').Self.Path"]);
+  return (await asked).stdout.trim() || usual;
 }
-async function buildCost(blobsDir, f, { partial = true } = {}) {
-  const b = f.base;
-  const target = blobPath(blobsDir, f.sha256);
-  const baseBlob = blobPath(blobsDir, b.sha256);
-  if (b.sha256 === f.sha256) {
-    const left = existsSync2(baseBlob) ? 0 : b.size - (partial ? await sizeOf2(`${baseBlob}.part`) : 0);
-    return { fetch: left, disk: left };
-  }
-  if (existsSync2(`${target}.patch`)) return { fetch: rangeBytes(b), disk: 0 };
-  if (existsSync2(baseBlob)) return { fetch: rangeBytes(b), disk: f.size };
-  const baseLeft = b.size - (partial ? await sizeOf2(`${baseBlob}.part`) : 0);
-  return { fetch: baseLeft + rangeBytes(b), disk: baseLeft };
+async function clientFolder(told) {
+  const usual = await downloads();
+  const dir = told || usual;
+  return { dir, text: dir === usual ? `\u300C\u4E0B\u8F7D\u300D\u6587\u4EF6\u5939\uFF08${dir}\uFF09` : `\u300C${dir}\u300D` };
 }
-function pieces(ranges) {
+async function typedFolder(text2) {
+  const path = String(text2).trim().replace(/^"(.*)"$/, "$1");
+  const st = await stat3(path).catch(() => null);
+  if (st?.isDirectory()) return path;
+  if (st?.isFile()) return dirname4(path);
+  throw Object.assign(new Error("\u6CA1\u6709\u8FD9\u4E2A\u6587\u4EF6\u5939\u3002\u5728\u5938\u514B\u5BA2\u6237\u7AEF\u91CC\u770B\u4E00\u4E0B\u5B83\u628A\u6587\u4EF6\u4E0B\u5230\u4E86\u54EA\u91CC\uFF0C\u628A\u90A3\u4E2A\u6587\u4EF6\u5939\u586B\u8FDB\u6765"), { status: 400 });
+}
+async function filesIn(dir) {
   const out = [];
-  for (const [offset, len] of ranges) for (let at = 0; at < len; at += PIECE) out.push([offset + at, Math.min(PIECE, len - at)]);
+  for (const e of await readdir(dir, { withFileTypes: true })) {
+    const path = join3(dir, e.name);
+    if (e.isFile()) out.push({ name: e.name, path });
+    else if (e.isDirectory()) {
+      for (const x of await readdir(path, { withFileTypes: true }).catch(() => [])) if (x.isFile()) out.push({ name: x.name, path: join3(path, x.name) });
+    }
+  }
   return out;
 }
-async function fetchPiece(fh, [offset, len], sources, signal) {
-  let lastError = null;
-  for (let round = 0; round < ROUNDS2; round++) {
-    for (const s of sources) {
-      if (signal.aborted) throw new Error("\u5DF2\u53D6\u6D88");
-      const stalled = new AbortController();
-      let timer = setTimeout(() => stalled.abort(), STALL_MS2);
+function unreadable(dir, err) {
+  if (err.code === "ENOENT" || err.code === "ENOTDIR") return `\u7535\u8111\u4E0A\u6CA1\u6709\u300C${dir}\u300D\u8FD9\u4E2A\u6587\u4EF6\u5939\uFF0C\u8BF7\u6539\u6210\u5938\u514B\u5B58\u6587\u4EF6\u7684\u90A3\u4E2A`;
+  if (isMac && (err.code === "EPERM" || err.code === "EACCES")) return `\u7CFB\u7EDF\u4E0D\u8BA9\u63D2\u4EF6\u770B\u300C${dir}\u300D\u3002\u5230\u300C\u7CFB\u7EDF\u8BBE\u7F6E > \u9690\u79C1\u4E0E\u5B89\u5168\u6027 > \u6587\u4EF6\u4E0E\u6587\u4EF6\u5939\u300D\u91CC\u5141\u8BB8\uFF0C\u4F1A\u81EA\u52A8\u63A5\u7740\u7B49`;
+  return `\u6253\u4E0D\u5F00\u300C${dir}\u300D\u8FD9\u4E2A\u6587\u4EF6\u5939\uFF08${err.code}\uFF09`;
+}
+async function fromClient({ folder, name, size, signal, take, onStatus = () => {
+}, everyMs = 3e3 }) {
+  const dot = name.lastIndexOf(".");
+  const wrong = /* @__PURE__ */ new Set();
+  let last = /* @__PURE__ */ new Map();
+  for (; ; ) {
+    const { dir, text: text2 } = await folder();
+    let say = `\u5728\u5938\u514B\u7F51\u9875\u91CC\u70B9\u300C\u4E0B\u8F7D\u300D\u6309\u94AE\uFF0C\u5938\u514B\u95EE\u5B58\u5230\u54EA\u91CC\u65F6\uFF0C\u9009${text2}`;
+    const files = (await filesIn(dir).catch((err) => {
+      say = unreadable(dir, err);
+      return [];
+    })).filter((f) => f.name.startsWith(name.slice(0, dot)));
+    let coming = files.some((f) => UNDER_WAY.test(f.name));
+    const now = /* @__PURE__ */ new Map();
+    for (const f of files.filter((x) => x.name.endsWith(name.slice(dot)))) {
+      const st = await stat3(f.path).catch(() => null);
+      if (st?.size === size) now.set(`${st.mtimeMs} ${f.path}`, f.path);
+    }
+    for (const [look, path] of now) {
+      if (wrong.has(look)) {
+        say = `\u300C${path}\u300D\u548C\u539F\u7248\u5BF9\u4E0D\u4E0A\uFF0C\u6CA1\u6709\u7528\u5B83\u3002\u8BF7\u5728\u5938\u514B\u7F51\u9875\u91CC\u91CD\u65B0\u70B9\u4E00\u6B21\u300C\u4E0B\u8F7D\u300D`;
+        continue;
+      }
+      coming = true;
+      if (!last.has(look)) continue;
       try {
-        const res = await fetch(s.url, { headers: { range: `bytes=${offset}-${offset + len - 1}` }, redirect: "follow", signal: AbortSignal.any([signal, stalled.signal]) });
-        if (res.status !== 206) {
-          await res.body?.cancel();
-          throw new Error("\u4E0B\u8F7D\u6E90\u4E0D\u652F\u6301\u5206\u6BB5\u4E0B\u8F7D");
-        }
-        const chunks = [];
-        let got = 0;
-        for await (const chunk of res.body) {
-          clearTimeout(timer);
-          timer = setTimeout(() => stalled.abort(), STALL_MS2);
-          chunks.push(chunk);
-          got += chunk.length;
-          if (got > len) break;
-        }
-        if (got !== len) throw new Error("\u8865\u4E01\u7247\u6BB5\u957F\u5EA6\u4E0D\u5BF9");
-        const buf = Buffer.concat(chunks);
-        for (let at = 0; at < len; ) at += (await fh.write(buf, at, len - at, offset + at)).bytesWritten;
-        return len;
+        const got = await take(path);
+        if (got) return got;
+        wrong.add(look);
       } catch (err) {
-        if (signal.aborted) throw err;
-        lastError = stalled.signal.aborted ? new Error("\u4E0B\u8F7D\u5361\u4F4F\u8D85\u8FC7 1 \u5206\u949F") : err;
-      } finally {
-        clearTimeout(timer);
+        if (err.code !== "EBUSY") throw err;
       }
     }
+    last = now;
+    onStatus(coming ? "\u5938\u514B\u5BA2\u6237\u7AEF\u6B63\u5728\u4E0B\u8F7D\uFF0C\u4E0B\u5B8C\u4F1A\u81EA\u52A8\u63A5\u7740\u88C5" : say);
+    await sleep(everyMs, null, { signal });
   }
-  throw lastError || new Error("\u8865\u4E01\u7247\u6BB5\u4E0B\u8F7D\u5931\u8D25");
-}
-async function fetchPieces(work, list, sources, signal, onPiece) {
-  const stop = new AbortController();
-  const both = AbortSignal.any([signal, stop.signal]);
-  const queue = [...list];
-  const fh = await open(work, "r+");
-  try {
-    const worker = async () => {
-      while (queue.length) {
-        const piece = queue.shift();
-        await fetchPiece(fh, piece, sources, both);
-        await onPiece?.(piece);
-      }
-    };
-    const results = await Promise.allSettled(Array.from({ length: Math.min(PARALLEL, queue.length) }, () => worker().catch((err) => {
-      stop.abort();
-      throw err;
-    })));
-    const failed = results.find((r) => r.status === "rejected");
-    if (failed) throw failed.reason;
-  } finally {
-    await fh.close();
-  }
-}
-async function copyBase(baseBlob, tmp, signal) {
-  await pipeline2(createReadStream2(baseBlob, { highWaterMark: 4 << 20 }), createWriteStream2(tmp), { signal });
-}
-async function ensureBuiltBlob(o) {
-  const f = o.file;
-  const b = f.base;
-  const baseSources = o.baseSources || modelSources(b.repo, b.path, b.revision, "modelscope");
-  if (b.sha256 === f.sha256) return ensureBlob({ ...o, sha256: b.sha256, size: b.size, sources: baseSources });
-  const target = blobPath(o.blobsDir, f.sha256);
-  return withLock(target, o.signal, () => o.onSource?.("\u53E6\u4E00\u4E2A\u4E0B\u8F7D\u4EFB\u52A1"), async () => {
-    if (existsSync2(target)) return target;
-    const work = `${target}.patch`;
-    if (!existsSync2(work)) await startFromBase(o, work, baseSources);
-    o.onSource?.(`${o.sources[0]?.name || "\u4E0B\u8F7D\u6E90"}\uFF08\u53EA\u8865\u6539\u52A8\u7684\u90E8\u5206\uFF09`);
-    try {
-      await fetchPieces(work, pieces(b.ranges), o.sources, o.signal, ([, len]) => o.onBytes?.(len));
-    } catch (err) {
-      if (o.signal.aborted) throw err;
-      throw new Error(`\u8865\u4E01\u4E0B\u8F7D\u5931\u8D25\uFF1A${plainNetError(err)}\uFF08\u5DF2\u4E0B\u8F7D\u7684\u90E8\u5206\u4F1A\u4FDD\u7559\uFF0C\u7A0D\u540E\u91CD\u8BD5\u5373\u53EF\uFF09`);
-    }
-    o.onSource?.("\u6838\u5BF9\u6587\u4EF6");
-    if (await hashFile(work, { signal: o.signal }) !== f.sha256.toLowerCase()) {
-      await rm2(work, { force: true });
-      throw new Error("\u8865\u597D\u7684\u6587\u4EF6\u548C\u63D2\u4EF6\u8BB0\u5F55\u7684\u7248\u672C\u5BF9\u4E0D\u4E0A\uFF0C\u53EF\u80FD\u662F\u4F5C\u8005\u66F4\u65B0\u4E86\u6587\u4EF6\u3002\u8BF7\u66F4\u65B0\u63D2\u4EF6\u540E\u518D\u4E0B\u8F7D\u3002");
-    }
-    await rename2(work, target);
-    return target;
-  });
-}
-async function startFromBase(o, work, baseSources) {
-  const b = o.file.base;
-  const baseBlob = blobPath(o.blobsDir, b.sha256);
-  await rm2(`${work}.tmp`, { force: true });
-  await withLock(baseBlob, o.signal, () => o.onSource?.("\u53E6\u4E00\u4E2A\u4E0B\u8F7D\u4EFB\u52A1"), async () => {
-    if (existsSync2(baseBlob)) {
-      o.onSource?.("\u590D\u5236\u5B98\u65B9\u6587\u4EF6");
-      await copyBase(baseBlob, `${work}.tmp`, o.signal);
-    } else {
-      await fetchBlob({ ...o, sha256: b.sha256, size: b.size, sources: baseSources }, baseBlob);
-      await rename2(baseBlob, `${work}.tmp`);
-    }
-  });
-  await rename2(`${work}.tmp`, work);
 }
 
 // src/split.js
 import { existsSync as existsSync3 } from "node:fs";
-import { mkdir as mkdir2, open as open2, readFile, rename as rename3, rm as rm3, stat as stat3, writeFile } from "node:fs/promises";
-async function donePieces(record) {
+import { mkdir as mkdir2, open, readFile, rm as rm2, stat as stat4, writeFile } from "node:fs/promises";
+import { setTimeout as sleep2 } from "node:timers/promises";
+var PARALLEL = 16;
+var STALL_MS2 = 6e4;
+var DRY_ROUNDS = 6;
+var SAVE_MS = 5e3;
+var pieceSize = (size) => (size > 2 * 1024 ** 3 ? 16 : 2) << 20;
+function pieces(size) {
+  const step = pieceSize(size);
+  return Array.from({ length: Math.ceil(size / step) }, (_, i) => [i * step, Math.min(step, size - i * step)]);
+}
+async function* chunksOf(body, signal) {
+  const reader = body.getReader();
+  let abort;
+  const aborted = new Promise((_, reject) => {
+    abort = () => reject(signal.reason);
+    signal.addEventListener("abort", abort);
+  });
+  aborted.catch(() => {
+  });
   try {
-    return new Set(JSON.parse(await readFile(record, "utf8")));
-  } catch {
-    return /* @__PURE__ */ new Set();
+    for (; ; ) {
+      const { done, value } = await Promise.race([reader.read(), aborted]);
+      if (done) return;
+      yield value;
+    }
+  } finally {
+    signal.removeEventListener("abort", abort);
+    reader.cancel().catch(() => {
+    });
   }
 }
-async function partPieces(part, size) {
-  let got = 0;
-  try {
-    got = (await stat3(part)).size;
-  } catch {
-    return [];
+async function fetchPiece(fh, [offset, len], { sources, size, signal, onBytes, onWait, have, live: live2, pace, waitMs = 1e3, slowMs = 15e3 }) {
+  const got = () => have.get(offset) || 0;
+  let why = null;
+  const attempt = async (source) => {
+    if (signal.aborted) throw new Error("\u5DF2\u53D6\u6D88");
+    const from = got();
+    const drop = new AbortController();
+    const either = AbortSignal.any([signal, drop.signal]);
+    const stall = () => setTimeout(() => {
+      why = new Error("\u4E0B\u8F7D\u5361\u4F4F\u8D85\u8FC7 1 \u5206\u949F");
+      drop.abort();
+    }, STALL_MS2);
+    let timer = stall();
+    let begun = 0;
+    const slow = setInterval(() => {
+      if (begun && pace.ms && Date.now() - begun > Math.max(slowMs, 4 * pace.ms)) drop.abort();
+    }, Math.min(1e3, slowMs));
+    try {
+      const res = await fetch(source.url, { headers: { range: `bytes=${offset + from}-${offset + len - 1}` }, redirect: "follow", signal: either });
+      const range = res.status === 206 ? rangeOf(res) : null;
+      if (range?.start !== offset + from || range.total && range.total !== size) {
+        await res.body?.cancel();
+        throw new Error(res.ok ? "\u4E0B\u8F7D\u6E90\u7ED9\u7684\u4E0D\u662F\u8FD9\u4E2A\u6587\u4EF6\uFF0C\u6216\u8005\u4E0D\u652F\u6301\u5206\u6BB5\u4E0B\u8F7D" : `HTTP ${res.status}`);
+      }
+      for await (const chunk of chunksOf(res.body, either)) {
+        clearTimeout(timer);
+        timer = stall();
+        begun ||= Date.now();
+        const data = chunk.subarray(0, len - got());
+        for (let at = 0; at < data.length; ) at += (await fh.write(data, at, data.length - at, offset + got() + at)).bytesWritten;
+        have.set(offset, got() + data.length);
+        live2.add(source);
+        onBytes(data.length);
+        if (data.length < chunk.length) break;
+      }
+      if (got() < len) why = new Error("\u4E0B\u8F7D\u4E2D\u9014\u65AD\u5F00");
+    } catch (err) {
+      if (signal.aborted || err.syscall === "write") throw err;
+      if (!drop.signal.aborted) why = tellingError(why, err);
+    } finally {
+      clearTimeout(timer);
+      clearInterval(slow);
+    }
+    return got() > from;
+  };
+  for (let dry = 0; dry < DRY_ROUNDS; ) {
+    const before = got();
+    why = null;
+    for (const s of [...sources].sort((a, b) => live2.has(b) - live2.has(a))) {
+      while (got() < len && await attempt(s)) ;
+      if (got() === len) return;
+    }
+    dry = got() > before ? 0 : dry + 1;
+    if (!dry || dry === DRY_ROUNDS) continue;
+    const full = why?.message === "HTTP 429";
+    if (full) onWait?.();
+    await sleep2(full ? waitMs * 60 : waitMs * 2 ** (dry - 1), null, { signal });
   }
-  return pieces([[0, size]]).filter(([at, len]) => at + len <= got).map(([at]) => at);
+  throw why || new Error("\u4E0B\u8F7D\u6E90\u4E00\u76F4\u6CA1\u6709\u7ED9\u51FA\u6570\u636E");
 }
-async function splitRemaining(blobsDir, f) {
-  const work = `${blobPath(blobsDir, f.sha256)}.split`;
-  const done = existsSync3(work) ? await donePieces(`${work}.done`) : new Set(await partPieces(`${blobPath(blobsDir, f.sha256)}.part`, f.size));
-  return pieces([[0, f.size]]).filter(([at]) => !done.has(at)).reduce((a, [, len]) => a + len, 0);
+async function fetchPieces(fh, list, o) {
+  const stop = new AbortController();
+  const shared = { ...o, signal: AbortSignal.any([o.signal, stop.signal]), live: /* @__PURE__ */ new Set(), pace: { ms: 0 } };
+  const queue = [...list];
+  let failure = null;
+  await Promise.all(Array.from({ length: Math.min(PARALLEL, queue.length) }, async () => {
+    try {
+      while (queue.length) {
+        const piece = queue.shift();
+        const rest = o.have.has(piece[0]);
+        const t0 = Date.now();
+        await fetchPiece(fh, piece, shared);
+        const ms = Date.now() - t0;
+        if (!rest) shared.pace.ms = shared.pace.ms ? shared.pace.ms * 0.9 + ms * 0.1 : ms;
+      }
+    } catch (err) {
+      failure ??= err;
+      stop.abort();
+    }
+  }));
+  if (failure) throw failure;
+}
+async function readRecord(record, size) {
+  let list = [];
+  try {
+    list = JSON.parse(await readFile(record, "utf8"));
+  } catch {
+  }
+  const seen = new Map(Array.isArray(list) ? list.map((x) => Array.isArray(x) ? x : [x, Infinity]) : []);
+  return new Map(pieces(size).filter(([at]) => seen.get(at) > 0).map(([at, len]) => [at, Math.min(len, seen.get(at))]));
+}
+async function readPart(part, size) {
+  const got = (await stat4(part).catch(() => null))?.size || 0;
+  return new Map(pieces(size).filter(([at]) => at < got).map(([at, len]) => [at, Math.min(len, got - at)]));
+}
+async function splitCost(blobsDir, f) {
+  const blob = blobPath(blobsDir, f.sha256);
+  const begun = await stat4(`${blob}.split`).catch(() => null);
+  const have = begun ? await readRecord(`${blob}.split.done`, f.size) : await readPart(`${blob}.part`, f.size);
+  const fetch2 = f.size - [...have.values()].reduce((a, n) => a + n, 0);
+  return { fetch: fetch2, disk: begun ? Math.max(0, f.size - begun.blocks * 512) : fetch2 };
+}
+async function hasOurFile(source, sha256, signal) {
+  const res = await fetch(source.url, { method: "HEAD", redirect: "manual", signal: AbortSignal.any([signal, AbortSignal.timeout(1e4)]) }).catch(() => null);
+  const named = /^(?:W\/)?"?([0-9a-f]{64})"?$/i.exec(res?.headers.get("x-linked-etag") || "")?.[1];
+  return !named || named.toLowerCase() === sha256.toLowerCase();
 }
 async function ensureSplitBlob(o) {
   const target = blobPath(o.blobsDir, o.sha256);
@@ -1180,67 +1324,79 @@ async function ensureSplitBlob(o) {
     if (existsSync3(target)) return target;
     const work = `${target}.split`;
     const record = `${work}.done`;
-    let done = await donePieces(record);
+    const part = `${target}.part`;
+    const write = async (have2) => {
+      const whole = new Map(pieces(o.size));
+      await writeFile(`${record}.tmp`, JSON.stringify([...have2].map(([at, n]) => n === whole.get(at) ? at : [at, n])), { flush: true });
+      await rename(`${record}.tmp`, record);
+    };
     if (!existsSync3(work)) {
-      await mkdir2(o.blobsDir, { recursive: true });
-      const part = `${target}.part`;
-      done = new Set(await partPieces(part, o.size));
       try {
-        if (done.size) await rename3(part, `${work}.new`);
-        const fh = await open2(`${work}.new`, done.size ? "r+" : "w");
-        try {
-          await fh.truncate(o.size);
-        } finally {
-          await fh.close();
-        }
-        await writeFile(`${record}.tmp`, JSON.stringify([...done]));
-        await rename3(`${record}.tmp`, record);
-        await rename3(`${work}.new`, work);
+        await mkdir2(o.blobsDir, { recursive: true });
+        await write(await readPart(part, o.size));
+        if (existsSync3(part)) await rename(part, work);
+        else await (await open(work, "w")).close();
       } catch (err) {
-        if (done.size) await rename3(`${work}.new`, part).catch(() => {
-        });
-        else await rm3(`${work}.new`, { force: true });
-        throw new Error(`\u6CA1\u6CD5\u5728\u786C\u76D8\u4E0A\u5EFA\u4E0B\u8F7D\u6587\u4EF6\uFF1A${err.message}`);
+        throw new Error(`\u6CA1\u6CD5\u5728\u786C\u76D8\u4E0A\u5EFA\u4E0B\u8F7D\u6587\u4EF6\uFF1A${plainNetError(err)}`);
       }
     }
-    o.onSource?.(`${o.sources[0]?.name || "\u4E0B\u8F7D\u6E90"}\uFF08\u591A\u7EBF\u7A0B\uFF09`);
-    let saving = Promise.resolve();
+    const ours = await Promise.all(o.sources.map((s) => !s.own || hasOurFile(s, o.sha256, o.signal)));
+    const sources = o.sources.filter((s, i) => ours[i]);
+    const from = () => o.onSource?.(`${sources[0]?.name || "\u4E0B\u8F7D\u6E90"}\uFF08\u591A\u7EBF\u7A0B\uFF09`);
+    from();
+    const have = await readRecord(record, o.size);
+    const fh = await open(work, "r+");
+    let saving = null;
+    let savedAt = Date.now();
     const save = () => {
-      saving = saving.then(async () => {
-        await writeFile(`${record}.tmp`, JSON.stringify([...done]));
-        await rename3(`${record}.tmp`, record);
+      savedAt = Date.now();
+      const now = new Map(have);
+      saving ??= fh.datasync().then(() => write(now)).catch(() => {
+      }).finally(() => {
+        saving = null;
       });
       return saving;
     };
     try {
-      await fetchPieces(work, pieces([[0, o.size]]).filter(([at]) => !done.has(at)), o.sources, o.signal, async ([at, len]) => {
-        done.add(at);
-        o.onBytes?.(len);
-        if (done.size % 16 === 0) await save();
-      });
+      const list = pieces(o.size).filter(([at, len]) => (have.get(at) || 0) < len);
+      let waiting = false;
+      const onWait = () => {
+        waiting = true;
+        o.onStatus?.("\u4E0B\u8F7D\u670D\u52A1\u5668\u73B0\u5728\u8BF7\u6C42\u592A\u591A\uFF0C\u6682\u65F6\u4E0D\u7ED9\u4E0B\u3002\u4F1A\u81EA\u52A8\u63A5\u7740\u4E0B\uFF0C\u4E0D\u7528\u91CD\u6765");
+      };
+      await fetchPieces(fh, list, { ...o, sources, have, onWait, onBytes: (n) => {
+        if (waiting) {
+          waiting = false;
+          from();
+        }
+        o.onBytes?.(n);
+        if (Date.now() - savedAt > SAVE_MS) save();
+      } });
     } catch (err) {
-      await save().catch(() => {
-      });
       if (o.signal.aborted) throw err;
-      throw new Error(`\u4E0B\u8F7D\u5931\u8D25\uFF1A${err.message}\uFF08\u5DF2\u4E0B\u8F7D\u7684\u90E8\u5206\u4F1A\u4FDD\u7559\uFF0C\u7A0D\u540E\u91CD\u8BD5\u5373\u53EF\uFF09`);
+      const why = plainNetError(err);
+      throw new Error(`\u4E0B\u8F7D\u5931\u8D25\uFF1A${why}${why.includes("\u4F1A\u4FDD\u7559") ? "" : "\uFF08\u5DF2\u4E0B\u8F7D\u7684\u90E8\u5206\u4F1A\u4FDD\u7559\uFF0C\u7A0D\u540E\u91CD\u8BD5\u4F1A\u63A5\u7740\u4E0B\uFF09"}`);
+    } finally {
+      await saving;
+      await save();
+      await fh.close();
     }
-    await save();
     o.onSource?.("\u6838\u5BF9\u6587\u4EF6");
     if (await hashFile(work, { signal: o.signal }) !== o.sha256.toLowerCase()) {
-      await rm3(work, { force: true });
-      await rm3(record, { force: true });
-      throw new Error("\u4E0B\u8F7D\u5230\u7684\u6587\u4EF6\u548C\u63D2\u4EF6\u8BB0\u5F55\u7684\u7248\u672C\u4E0D\u4E00\u81F4\uFF0C\u8BF7\u66F4\u65B0\u63D2\u4EF6\u540E\u518D\u4E0B\u8F7D\u3002");
+      await rm2(work, { force: true });
+      await rm2(record, { force: true });
+      throw new Error("\u4E0B\u8F7D\u5230\u7684\u6587\u4EF6\u6CA1\u6709\u901A\u8FC7\u6838\u5BF9\uFF0C\u5DF2\u7ECF\u5220\u6389\u3002\u8BF7\u518D\u4E0B\u8F7D\u4E00\u6B21\uFF1B\u8FD8\u662F\u8FD9\u6837\u7684\u8BDD\uFF0C\u770B\u770B\u8BBE\u7F6E\u91CC\u6709\u6CA1\u6709\u81EA\u5DF1\u586B\u7684\u4E0B\u8F7D\u6E90\uFF0C\u6216\u8005\u66F4\u65B0\u63D2\u4EF6\u3002");
     }
-    await rename3(work, target);
-    await rm3(record, { force: true });
+    await rename(work, target);
+    await rm2(record, { force: true });
     return target;
   });
 }
 
 // src/remote.js
 import { createPublicKey, verify } from "node:crypto";
-import { mkdir as mkdir3, readFile as readFile2, rename as rename4, writeFile as writeFile2 } from "node:fs/promises";
-import { dirname as dirname3 } from "node:path";
+import { mkdir as mkdir3, readFile as readFile2, writeFile as writeFile2 } from "node:fs/promises";
+import { dirname as dirname5 } from "node:path";
 var CATALOG_URLS = ["https://bdmx.ai/local-model/catalog.json"];
 var PUBLIC_KEY = "xnMXH8eVx9PDiuHptvsSGVm0nyq4TJ4SCYxue3+0jLg=";
 var SPKI_ED25519 = Buffer.from("302a300506032b6570032100", "hex");
@@ -1257,35 +1413,16 @@ function openEnvelope(text2, publicKey = PUBLIC_KEY) {
   if (!verify(null, payload, key, Buffer.from(env.signature, "base64"))) throw new Error("catalog signature does not match");
   return JSON.parse(payload.toString("utf8"));
 }
-var MAX_PATCH = 4 * 1024 ** 3;
-var MAX_WHOLE_UNCENSORED = 2 * 1024 ** 3;
 var REPO = /^[A-Za-z0-9][\w.-]*\/[A-Za-z0-9][\w.-]*$/;
 var validRepo = (r) => typeof r === "string" && REPO.test(r) && !r.includes("..");
 var validPath = (p) => isStr(p, 300) && /^[\w.+() -]+(\/[\w.+() -]+)*$/.test(p) && p.endsWith(".gguf") && !p.split("/").some((x) => x === "." || x === ".." || x.endsWith(".") || x.endsWith(" "));
-function validBase(f) {
-  const b = f.base;
-  const hex = (v, n) => typeof v === "string" && new RegExp(`^[0-9a-f]{${n}}$`).test(v);
-  if (!b || typeof b !== "object" || !validRepo(b.repo) || !b.repo.startsWith("unsloth/") || !hex(b.revision, 40) || !validPath(b.path) || !hex(b.sha256, 64)) return false;
-  if (!Number.isSafeInteger(f.size) || b.size !== f.size || !Array.isArray(b.ranges) || b.ranges.length > 4096) return false;
-  if (b.sha256 === f.sha256) return b.ranges.length === 0;
-  if (!b.ranges.length) return false;
-  let end = 0;
-  let total = 0;
-  for (const r of b.ranges) {
-    if (!Array.isArray(r) || r.length !== 2 || !Number.isSafeInteger(r[0]) || !Number.isSafeInteger(r[1])) return false;
-    const [offset, len] = r;
-    if (offset < end || len <= 0 || len > f.size - offset) return false;
-    end = offset + len;
-    total += len;
-  }
-  return total <= Math.min(f.size / 10, MAX_PATCH);
-}
 function validModel(m) {
   if (!m || typeof m !== "object") return false;
   if (!/^[a-z0-9][a-z0-9._-]{1,62}[a-z0-9]$/.test(m.id || "")) return false;
   if (!isStr(m.name, 60) || !isStr(m.tagline, 240) || !(m.rank > 0)) return false;
   if (!validRepo(m.repo) || !/^[0-9a-f]{40}$/.test(m.revision || "")) return false;
   if (m.source !== void 0 && m.source !== "hf" && m.source !== "modelscope") return false;
+  if (m.quark && !isShare(m.quark)) return false;
   if (!Array.isArray(m.files) || m.files.length < 1 || m.files.length > 8) return false;
   const names = /* @__PURE__ */ new Set();
   for (const f of m.files) {
@@ -1296,13 +1433,12 @@ function validModel(m) {
     names.add(name);
     if (!isPosInt(f.size) || !HEX64.test(f.sha256 || "")) return false;
     if (f.altSha256 !== void 0 && !(Array.isArray(f.altSha256) && f.altSha256.every((h) => HEX64.test(h)))) return false;
-    if (f.base !== void 0 && !validBase(f)) return false;
   }
-  if (m.uncensored && m.files.some((f) => f.base === void 0) && m.files.reduce((a, f) => a + f.size, 0) > MAX_WHOLE_UNCENSORED) return false;
   const resident = m.files.filter((f) => !f.onDemand).reduce((a, f) => a + f.size, 0);
   if (!isPosInt(m.residentBytes) || m.residentBytes !== resident) return false;
   if (!(m.kvBytesPerToken > 0) || m.fixedStateBytes !== void 0 && !(m.fixedStateBytes >= 0)) return false;
   if (m.minRuntimeBuild !== void 0 && !(Number.isInteger(m.minRuntimeBuild) && m.minRuntimeBuild >= 0)) return false;
+  if (m.minP !== void 0 && !(m.minP >= 0 && m.minP < 1)) return false;
   return true;
 }
 function readPayload(p) {
@@ -1327,6 +1463,7 @@ function mergeCatalog(bundled, remoteModels = []) {
       if (r.rank > 0) mine.rank = r.rank;
       if (typeof r.tested === "boolean") mine.tested = r.tested;
       if (isStr(r.grade, 20)) mine.grade = r.grade;
+      if (r.quark === "" || isShare(r.quark)) mine.quark = r.quark;
     } else if (validModel(r)) {
       const added = { ...r, online: true };
       out.push(added);
@@ -1399,29 +1536,31 @@ var RemoteCatalog = class {
     return false;
   }
   async save(envelope) {
-    await mkdir3(dirname3(this.cacheFile), { recursive: true });
+    await mkdir3(dirname5(this.cacheFile), { recursive: true });
     const tmp = `${this.cacheFile}.${process.pid}.tmp`;
     await writeFile2(tmp, JSON.stringify({ checkedAt: this.checkedAt, envelope }));
-    await rename4(tmp, this.cacheFile);
+    await rename(tmp, this.cacheFile);
   }
 };
 
 // src/library.js
 function loadCatalog() {
-  return JSON.parse(readFileSync3(join3(PLUGIN_DIR, "catalog", "models.json"), "utf8")).models;
+  return JSON.parse(readFileSync3(join4(PLUGIN_DIR, "catalog", "models.json"), "utf8")).models;
 }
 function loadFamilies() {
-  return JSON.parse(readFileSync3(join3(PLUGIN_DIR, "catalog", "models.json"), "utf8")).families || {};
+  return JSON.parse(readFileSync3(join4(PLUGIN_DIR, "catalog", "models.json"), "utf8")).families || {};
 }
+var PARTIAL = [".part", ".split", ".split.done", ".copy"];
 async function statOf(file) {
   try {
-    return await stat4(file);
+    return await stat5(file);
   } catch {
     return null;
   }
 }
-var isSplit = (m, f) => m.uncensored && !f.base;
 var Library = class {
+  /** How often to look for the file the Quark client downloads (the tests look faster). */
+  lookEveryMs = 3e3;
   constructor(paths, catalog = loadCatalog()) {
     this.paths = paths;
     this.catalog = catalog;
@@ -1432,11 +1571,11 @@ var Library = class {
     return m;
   }
   fileDest(m, f) {
-    return join3(this.paths.models, m.id, basename(f.path));
+    return join4(this.paths.models, m.id, basename2(f.path));
   }
   async manifest(m) {
     try {
-      return JSON.parse(await readFile3(join3(this.paths.models, m.id, "manifest.json"), "utf8")).files || {};
+      return JSON.parse(await readFile3(join4(this.paths.models, m.id, "manifest.json"), "utf8")).files || {};
     } catch {
       return {};
     }
@@ -1444,15 +1583,15 @@ var Library = class {
   async writeManifest(m, shas) {
     const files = {};
     for (const f of m.files) {
-      const name = basename(f.path);
-      files[name] = { sha: shas[name], mtimeMs: (await stat4(this.fileDest(m, f))).mtimeMs };
+      const name = basename2(f.path);
+      files[name] = { sha: shas[name], mtimeMs: (await stat5(this.fileDest(m, f))).mtimeMs };
     }
-    const dir = join3(this.paths.models, m.id);
-    await writeFile3(join3(dir, "manifest.json.tmp"), JSON.stringify({ files, entry: m }, null, 2));
-    await rename5(join3(dir, "manifest.json.tmp"), join3(dir, "manifest.json"));
+    const dir = join4(this.paths.models, m.id);
+    await writeFile3(join4(dir, "manifest.json.tmp"), JSON.stringify({ files, entry: m }, null, 2));
+    await rename(join4(dir, "manifest.json.tmp"), join4(dir, "manifest.json"));
   }
   async installed(m) {
-    if (!existsSync4(join3(this.paths.models, m.id, "manifest.json"))) return false;
+    if (!existsSync4(join4(this.paths.models, m.id, "manifest.json"))) return false;
     for (const f of m.files) if ((await statOf(this.fileDest(m, f)))?.size !== f.size) return false;
     return true;
   }
@@ -1464,90 +1603,185 @@ var Library = class {
     const out = /* @__PURE__ */ new Map();
     let dirs = [];
     try {
-      dirs = await readdir(this.paths.models, { withFileTypes: true });
+      dirs = await readdir2(this.paths.models, { withFileTypes: true });
     } catch {
       return out;
     }
     for (const d of dirs) {
       if (!d.isDirectory()) continue;
       try {
-        const entry = JSON.parse(await readFile3(join3(this.paths.models, d.name, "manifest.json"), "utf8")).entry;
+        const entry = JSON.parse(await readFile3(join4(this.paths.models, d.name, "manifest.json"), "utf8")).entry;
         if (entry?.id === d.name && validModel(entry)) out.set(d.name, entry);
       } catch {
       }
     }
     return out;
   }
-  /** Bytes not yet in the blob store (for display). A file built from an official one counts what it fetches. */
-  async missingBytes(m) {
-    let n = 0;
-    for (const f of m.files) {
-      if (existsSync4(blobPath(this.paths.blobs, f.sha256))) continue;
-      n += f.base ? (await buildCost(this.paths.blobs, f, { partial: false })).fetch : f.size;
+  /**
+   * Where a file is fetched from, and whether in parallel pieces (split.js), which is how the files only Hugging Face
+   * has get here. A build from there may share a file byte for byte with an official model in the list (the Qwen4
+   * embedding shard, 11.5 GB): ModelScope has that one, so it is asked first, like for the official model.
+   */
+  origin(m, f, ownSources = []) {
+    const sources = modelSources(m.repo, f.path, m.revision, m.source, ownSources);
+    for (const x of m.source === "hf" ? this.catalog : []) {
+      const same2 = x.source !== "hf" && x.files.find((y) => y.sha256 === f.sha256);
+      if (same2) return { split: false, sources: [modelSources(x.repo, same2.path, x.revision)[0], ...sources] };
     }
-    return n;
+    return { split: m.source === "hf", sources };
   }
-  /** Bytes the download still has to fetch, counting partial files already on disk. */
+  /** What a file still costs, counting a partial one already on disk: bytes to fetch, and new disk space. */
+  async cost(m, f) {
+    const blob = blobPath(this.paths.blobs, f.sha256);
+    if (existsSync4(blob)) return { fetch: 0, disk: 0 };
+    if (this.origin(m, f).split) return splitCost(this.paths.blobs, f);
+    const left = f.size - ((await statOf(`${blob}.part`))?.size || 0);
+    return { fetch: left, disk: left };
+  }
+  /** Bytes not yet in the blob store (for display). */
+  missingBytes(m) {
+    return m.files.reduce((n, f) => n + (existsSync4(blobPath(this.paths.blobs, f.sha256)) ? 0 : f.size), 0);
+  }
+  /** Bytes the download still has to fetch. */
   async remainingBytes(m) {
     let n = 0;
-    for (const f of m.files) {
-      const blob = blobPath(this.paths.blobs, f.sha256);
-      if (existsSync4(blob)) continue;
-      n += f.base ? (await buildCost(this.paths.blobs, f)).fetch : isSplit(m, f) ? await splitRemaining(this.paths.blobs, f) : f.size - ((await statOf(`${blob}.part`))?.size || 0);
-    }
+    for (const f of m.files) n += (await this.cost(m, f)).fetch;
+    return n;
+  }
+  /** New disk space the download needs. linked: the Quark client saves its files on the same disk, so they are linked. */
+  async roomBytes(m, linked = false) {
+    let n = 0;
+    for (const f of m.files) if (!linked || !this.inShare(m, f)) n += (await this.cost(m, f)).disk;
     return n;
   }
   /**
-   * New disk space the download needs. Usually what it fetches; a file built from an official file the user keeps
-   * is a full copy of it, and ranges written over a copy take no new space.
+   * Plugins 0.1.9 to 0.1.12 made the large uncensored builds by patching a copy of the official file. What an
+   * unfinished run left behind (up to 25 GB) helps nobody any more: the copy, and the part of the official file
+   * fetched for it. `pending` tells such a run by its entry, which lacks the `whole` mark this version sets. The part
+   * stays when the official model is waiting to be downloaded too.
    */
-  async roomBytes(m) {
-    let n = 0;
-    for (const f of m.files) {
-      const blob = blobPath(this.paths.blobs, f.sha256);
-      if (existsSync4(blob)) continue;
-      n += f.base ? (await buildCost(this.paths.blobs, f)).disk : isSplit(m, f) ? await splitRemaining(this.paths.blobs, f) : f.size - ((await statOf(`${blob}.part`))?.size || 0);
+  async dropPatchLeftovers(pending2) {
+    const drop = (await readdir2(this.paths.blobs).catch(() => [])).filter((n) => /^[0-9a-f]{64}\.patch(\.tmp)?$/.test(n));
+    for (const [id, from] of [["qwen4-35b-a3b-q4-heretic", "qwen4-35b-a3b-q4"], ["qwen4-35b-a3b-q3-heretic", "qwen4-35b-a3b-q3"]]) {
+      const official = this.catalog.find((m) => m.id === from);
+      if (official && pending2[id] && !pending2[id].whole && !pending2[from]) drop.push(`${official.files[0].sha256}.part`);
     }
-    return n;
+    for (const n of drop) await rm3(join4(this.paths.blobs, n), { force: true }).catch(() => {
+    });
   }
-  /** Blobs used only by this model, i.e. what deleting it gives back. */
-  async ownBlobs(m) {
-    const isHash = (sha) => /^[0-9a-f]{64}$/.test(String(sha));
-    const mine = new Set(Object.values(await this.manifest(m)).map((e) => e.sha).filter(isHash));
-    for (const other of this.catalog) {
-      if (other.id === m.id) continue;
-      for (const e of Object.values(await this.manifest(other))) mine.delete(e.sha);
+  /**
+   * What only this model has a use for: its finished files, whether it is installed or its download got no further,
+   * and unfinished ones. `waiting` are the models whose downloads are to go on (state.json `pending`): what they share
+   * with this one stays, like what an installed model uses.
+   */
+  async ownFiles(m, waiting = []) {
+    const named = Object.values(await this.manifest(m)).map((e) => String(e.sha)).filter((sha) => /^[0-9a-f]{64}$/.test(sha));
+    const found = [];
+    const bytes = (st, sha) => st.nlink > (named.includes(sha) ? 2 : 1) ? 0 : st.blocks * 512;
+    for (const sha of /* @__PURE__ */ new Set([...named, ...m.files.map((f) => f.sha256)])) {
+      const blob = blobPath(this.paths.blobs, sha);
+      for (const end of ["", ...PARTIAL]) {
+        const st = await statOf(blob + end);
+        if (st && !isLocked(blob)) found.push({ sha, path: blob + end, bytes: bytes(st, sha) });
+      }
     }
-    return [...mine];
+    if (!found.length) return found;
+    const others = /* @__PURE__ */ new Set();
+    for (const x of this.catalog) {
+      if (x.id === m.id) continue;
+      for (const e of Object.values(await this.manifest(x))) others.add(e.sha);
+      if (waiting.includes(x.id)) for (const f of x.files) others.add(f.sha256);
+    }
+    return found.filter((f) => !others.has(f.sha));
   }
-  async freedOnDelete(m) {
-    let n = 0;
-    for (const sha of await this.ownBlobs(m)) n += (await statOf(blobPath(this.paths.blobs, sha)))?.size || 0;
-    return n;
+  /** Disk space deleting the model gives back, or giving up its unfinished download. */
+  async freedOnDelete(m, waiting) {
+    return (await this.ownFiles(m, waiting)).reduce((n, f) => n + f.bytes, 0);
   }
-  async download(m, job, signal, { ownSources = [] } = {}) {
-    job.total = await this.missingBytes(m);
-    job.done = job.total - await this.remainingBytes(m);
+  /** Whether the author's Quark share of a build has this file: only what no source in China has is in there. */
+  inShare(m, f) {
+    return this.origin(m, f).split;
+  }
+  /** What fetching a build from its share puts into the user's own drive. */
+  shareBytes(m) {
+    return m.files.reduce((n, f) => n + (this.inShare(m, f) ? f.size : 0), 0);
+  }
+  /** folder: set when the user fetches with the Quark client; answers with where it saves to (clientFolder in quark.js). */
+  async download(m, job, signal, { ownSources = [], folder = null } = {}) {
+    const byClient = (f) => Boolean(folder) && this.inShare(m, f) && !existsSync4(blobPath(this.paths.blobs, f.sha256));
+    const [late, now] = [m.files.filter(byClient), m.files.filter((f) => !byClient(f))];
+    job.total = this.missingBytes({ files: now });
+    job.done = job.total - await this.remainingBytes({ ...m, files: now });
     const shas = {};
-    for (const f of m.files) {
+    for (const f of now) {
+      const { split, sources } = this.origin(m, f, ownSources);
       const o = {
         blobsDir: this.paths.blobs,
         sha256: f.sha256,
         size: f.size,
-        sources: modelSources(m.repo, f.path, m.revision, m.source, ownSources),
+        sources,
         signal,
         onBytes: (n) => {
           job.done += n;
         },
         onSource: (name) => {
-          job.message = name === "\u6838\u5BF9\u6587\u4EF6" ? `\u6B63\u5728\u6838\u5BF9 ${basename(f.path)}\uFF08\u5927\u6587\u4EF6\u9700\u8981\u4E00\u4E24\u5206\u949F\uFF09` : name === "\u590D\u5236\u5B98\u65B9\u6587\u4EF6" ? `\u6B63\u5728\u590D\u5236\u5B98\u65B9\u6587\u4EF6\u505A\u5E95\u5B50\uFF08${basename(f.path)}\uFF09` : `\u6B63\u5728\u4ECE${name}\u4E0B\u8F7D ${basename(f.path)}`;
+          job.message = name === "\u6838\u5BF9\u6587\u4EF6" ? `\u6B63\u5728\u6838\u5BF9 ${basename2(f.path)}\uFF08\u5927\u6587\u4EF6\u9700\u8981\u4E00\u4E24\u5206\u949F\uFF09` : `\u6B63\u5728\u4ECE${name}\u4E0B\u8F7D ${basename2(f.path)}`;
+        },
+        onStatus: (s) => {
+          job.message = s;
         }
       };
-      const blob = f.base ? await ensureBuiltBlob({ ...o, file: f }) : isSplit(m, f) ? await ensureSplitBlob(o) : await ensureBlob(o);
+      const blob = await (split ? ensureSplitBlob : ensureBlob)(o);
       await placeBlob(blob, this.fileDest(m, f));
-      shas[basename(f.path)] = f.sha256;
+      shas[basename2(f.path)] = f.sha256;
+    }
+    for (const f of late) {
+      await this.takeFromClient(f, job, signal, folder);
+      await placeBlob(blobPath(this.paths.blobs, f.sha256), this.fileDest(m, f));
+      shas[basename2(f.path)] = f.sha256;
     }
     await this.writeManifest(m, shas);
+    await this.dropPartials(late);
+  }
+  /** Wait for the Quark client to finish a file, check it like any other, and take it over (its own copy stays). */
+  async takeFromClient(f, job, signal, folder) {
+    const name = basename2(f.path);
+    const step = (arrived) => Object.assign(job, { waiting: !arrived, arrived, done: 0, total: arrived ? f.size : 0 });
+    const take = async (file) => {
+      step(true);
+      job.message = `\u6B63\u5728\u6838\u5BF9 ${name}\uFF08\u5927\u6587\u4EF6\u9700\u8981\u4E00\u4E24\u5206\u949F\uFF09`;
+      let ours = null;
+      try {
+        ours = await adoptFile(file, {
+          blobsDir: this.paths.blobs,
+          sha256s: [f.sha256],
+          size: f.size,
+          signal,
+          onBytes: (n) => {
+            job.done += n;
+          },
+          onCopy: () => {
+            job.message = "\u5938\u514B\u5B58\u5728\u53E6\u4E00\u4E2A\u786C\u76D8\u4E0A\uFF0C\u6B63\u5728\u590D\u5236\u8FC7\u6765";
+          }
+        });
+      } finally {
+        if (!ours) step(false);
+      }
+      return ours;
+    };
+    step(false);
+    await fromClient({ folder, name, size: f.size, signal, take, everyMs: this.lookEveryMs, onStatus: (s) => {
+      job.message = s;
+    } }).finally(() => {
+      job.waiting = false;
+    });
+  }
+  /** What unfinished downloads of these files left, once the files came another way. One still running keeps its own. */
+  async dropPartials(files) {
+    for (const f of files) {
+      const blob = blobPath(this.paths.blobs, f.sha256);
+      if (!isLocked(blob)) for (const end of PARTIAL) await rm3(blob + end, { force: true });
+    }
   }
   /**
    * Use files the user already has: verify against the current and known older uploads, then link them in.
@@ -1557,7 +1791,7 @@ var Library = class {
     job.total = m.files.reduce((a, f) => a + f.size, 0);
     const shas = {};
     for (const f of m.files) {
-      const name = basename(f.path);
+      const name = basename2(f.path);
       const candidate = await locate(name);
       if (!candidate) throw new Error(`\u6587\u4EF6\u5939\u91CC\u6CA1\u6709\u627E\u5230 ${name}`);
       job.message = `\u6B63\u5728\u6821\u9A8C ${name}\uFF08\u5927\u6587\u4EF6\u9700\u8981\u4E00\u4E24\u5206\u949F\uFF09`;
@@ -1569,13 +1803,14 @@ var Library = class {
       shas[name] = sha;
     }
     await this.writeManifest(m, shas);
+    await this.dropPartials(m.files);
   }
   /** Re-hash any file whose mtime changed since we verified it. Throws when the content is no longer ours. */
   async verify(m, { signal, onStatus } = {}) {
     const entries = await this.manifest(m);
     let changed = false;
     for (const f of m.files) {
-      const name = basename(f.path);
+      const name = basename2(f.path);
       const st = await statOf(this.fileDest(m, f));
       const entry = entries[name];
       if (!st || !entry || st.size !== f.size) throw new Error("\u6A21\u578B\u6587\u4EF6\u4E0D\u5B8C\u6574\uFF0C\u8BF7\u5220\u9664\u540E\u91CD\u65B0\u4E0B\u8F7D");
@@ -1586,41 +1821,42 @@ var Library = class {
     }
     if (changed) await this.writeManifest(m, Object.fromEntries(Object.entries(entries).map(([k, e]) => [k, e.sha])));
   }
-  async remove(m) {
-    const own = await this.ownBlobs(m);
-    await rm4(join3(this.paths.models, m.id), { recursive: true, force: true });
-    for (const sha of own) await rm4(blobPath(this.paths.blobs, sha), { force: true });
+  /** Delete an installed model, or what its unfinished download has on disk. */
+  async remove(m, waiting) {
+    const own = await this.ownFiles(m, waiting);
+    await rm3(join4(this.paths.models, m.id), { recursive: true, force: true });
+    for (const f of own) await rm3(f.path, { force: true });
   }
 };
 async function findIn(dir, name) {
-  if (existsSync4(join3(dir, name))) return join3(dir, name);
+  if (existsSync4(join4(dir, name))) return join4(dir, name);
   let entries = [];
   try {
-    entries = await readdir(dir, { withFileTypes: true });
+    entries = await readdir2(dir, { withFileTypes: true });
   } catch {
     return null;
   }
-  for (const e of entries) if (e.isDirectory() && existsSync4(join3(dir, e.name, name))) return join3(dir, e.name, name);
+  for (const e of entries) if (e.isDirectory() && existsSync4(join4(dir, e.name, name))) return join4(dir, e.name, name);
   return null;
 }
 
 // src/existing.js
 import { existsSync as existsSync5 } from "node:fs";
-import { readdir as readdir2 } from "node:fs/promises";
-import { homedir as homedir2 } from "node:os";
-import { basename as basename2, join as join4 } from "node:path";
-function searchRoots(env = process.env, home = homedir2()) {
+import { readdir as readdir3 } from "node:fs/promises";
+import { homedir as homedir3 } from "node:os";
+import { basename as basename3, join as join5 } from "node:path";
+function searchRoots(env = process.env, home = homedir3()) {
   return {
-    lmstudio: [join4(home, ".lmstudio", "models"), join4(home, ".cache", "lm-studio", "models")],
-    ollama: [env.OLLAMA_MODELS || join4(home, ".ollama", "models")],
-    hf: [env.HF_HUB_CACHE || join4(env.HF_HOME || join4(home, ".cache", "huggingface"), "hub")],
-    modelscope: [env.MODELSCOPE_CACHE ? join4(env.MODELSCOPE_CACHE, "hub") : join4(home, ".cache", "modelscope", "hub")]
+    lmstudio: [join5(home, ".lmstudio", "models"), join5(home, ".cache", "lm-studio", "models")],
+    ollama: [env.OLLAMA_MODELS || join5(home, ".ollama", "models")],
+    hf: [env.HF_HUB_CACHE || join5(env.HF_HOME || join5(home, ".cache", "huggingface"), "hub")],
+    modelscope: [env.MODELSCOPE_CACHE ? join5(env.MODELSCOPE_CACHE, "hub") : join5(home, ".cache", "modelscope", "hub")]
   };
 }
 var SOURCE_LABEL = { lmstudio: "LM Studio", ollama: "Ollama", hf: "Hugging Face \u7F13\u5B58", modelscope: "\u9B54\u642D\u7F13\u5B58", dsh: "DSH \u672C\u5730\u6A21\u578B\u63D2\u4EF6" };
 async function subdirs(dir) {
   try {
-    return (await readdir2(dir, { withFileTypes: true })).filter((e) => e.isDirectory()).map((e) => join4(dir, e.name));
+    return (await readdir3(dir, { withFileTypes: true })).filter((e) => e.isDirectory()).map((e) => join5(dir, e.name));
   } catch {
     return [];
   }
@@ -1630,13 +1866,13 @@ async function fileIndex(root, depth) {
   const walk = async (dir, d) => {
     let entries = [];
     try {
-      entries = await readdir2(dir, { withFileTypes: true });
+      entries = await readdir3(dir, { withFileTypes: true });
     } catch {
       return;
     }
     for (const e of entries) {
-      if (e.isFile() && !out.has(e.name)) out.set(e.name, join4(dir, e.name));
-      else if (e.isDirectory() && d > 0) await walk(join4(dir, e.name), d - 1);
+      if (e.isFile() && !out.has(e.name)) out.set(e.name, join5(dir, e.name));
+      else if (e.isDirectory() && d > 0) await walk(join5(dir, e.name), d - 1);
     }
   };
   await walk(root, depth);
@@ -1646,26 +1882,26 @@ async function scanExisting(roots = searchRoots()) {
   const byName = [];
   for (const root of roots.lmstudio) byName.push({ source: "lmstudio", index: await fileIndex(root, 3) });
   const hfBlobDirs = [];
-  for (const root of roots.hf) for (const repo of await subdirs(root)) if (basename2(repo).startsWith("models--")) hfBlobDirs.push(join4(repo, "blobs"));
+  for (const root of roots.hf) for (const repo of await subdirs(root)) if (basename3(repo).startsWith("models--")) hfBlobDirs.push(join5(repo, "blobs"));
   return (file, repo) => {
     for (const sha of [file.sha256, ...file.altSha256 || []]) {
       for (const root of roots.ollama) {
-        const p = join4(root, "blobs", `sha256-${sha}`);
+        const p = join5(root, "blobs", `sha256-${sha}`);
         if (existsSync5(p)) return { path: p, source: "ollama" };
       }
       for (const dir of hfBlobDirs) {
-        const p = join4(dir, sha);
+        const p = join5(dir, sha);
         if (existsSync5(p)) return { path: p, source: "hf" };
       }
       for (const dir of roots.dsh || []) {
-        const p = join4(dir, String(sha).toLowerCase());
+        const p = join5(dir, String(sha).toLowerCase());
         if (/^[0-9a-f]{64}$/i.test(String(sha)) && existsSync5(p)) return { path: p, source: "dsh" };
       }
     }
     for (const root of roots.modelscope) {
-      for (const p of [join4(root, "models", repo, file.path), join4(root, repo, file.path)]) if (existsSync5(p)) return { path: p, source: "modelscope" };
+      for (const p of [join5(root, "models", repo, file.path), join5(root, repo, file.path)]) if (existsSync5(p)) return { path: p, source: "modelscope" };
     }
-    const name = basename2(file.path);
+    const name = basename3(file.path);
     for (const { source, index } of byName) if (index.has(name)) return { path: index.get(name), source };
     return null;
   };
@@ -1676,7 +1912,7 @@ function locateModel(m, lookup) {
   for (const f of m.files) {
     const hit = lookup(f, m.repo);
     if (!hit) return null;
-    files[basename2(f.path)] = hit.path;
+    files[basename3(f.path)] = hit.path;
     sources.push(hit.source);
   }
   const main = sources[0];
@@ -1786,12 +2022,14 @@ var DSH_HEADROOM = 65536;
 function statedWindow(context) {
   return context >= 65536 ? Math.floor(context * 0.75) + REPLY_TOKENS + DSH_HEADROOM : context;
 }
+var STREAM_IDLE_MS = 30 * 6e4;
 function providerRoute({ port, modelId, name, context, real = false }) {
   return {
     displayName: "\u672C\u5730\u6A21\u578B",
     api: "openai-completions",
     baseURL: `http://127.0.0.1:${port}/v1`,
     apiKeyEnv: KEY_ENV,
+    streamIdleTimeoutMs: STREAM_IDLE_MS,
     models: [{ id: modelId, name, contextWindow: real ? context : statedWindow(context), maxTokens: REPLY_TOKENS, reasoningEfforts: false }]
   };
 }
@@ -1873,12 +2111,12 @@ function dshLink(ctx) {
 
 // src/measure.js
 import { readFileSync as readFileSync4 } from "node:fs";
-import { basename as basename3, join as join6 } from "node:path";
+import { basename as basename4, join as join7 } from "node:path";
 
 // src/runtime.js
 import { existsSync as existsSync6 } from "node:fs";
-import { copyFile as copyFile2, mkdir as mkdir4, readdir as readdir3, rename as rename6, rm as rm5 } from "node:fs/promises";
-import { join as join5 } from "node:path";
+import { copyFile as copyFile2, mkdir as mkdir4, readdir as readdir4, rm as rm4, stat as stat6 } from "node:fs/promises";
+import { join as join6 } from "node:path";
 var RUNTIME_BUILD = 12973;
 var TAG = `b${RUNTIME_BUILD}`;
 var ASSETS = {
@@ -1905,11 +2143,11 @@ function systemSupport(platform2 = process.platform, arch = process.arch) {
   return { ok: false, reason: `\u672C\u5730\u6A21\u578B\u6682\u4E0D\u652F\u6301\u8FD9\u4E2A\u7CFB\u7EDF\uFF08${platform2}-${arch}\uFF09\u3002\u76EE\u524D\u652F\u6301\u82F9\u679C\u82AF\u7247\u7684 Mac\u300164 \u4F4D Windows \u548C Linux\u3002\u53EF\u4EE5\u7EE7\u7EED\u7528 DSH \u7684\u5728\u7EBF\u6A21\u578B\u3002` };
 }
 function runtimeDir(runtimeRoot) {
-  return join5(runtimeRoot, TAG);
+  return join6(runtimeRoot, TAG);
 }
 async function findFile(dir, name) {
-  for (const entry of await readdir3(dir, { withFileTypes: true })) {
-    const full = join5(dir, entry.name);
+  for (const entry of await readdir4(dir, { withFileTypes: true })) {
+    const full = join6(dir, entry.name);
     if (entry.isDirectory()) {
       const hit = await findFile(full, name);
       if (hit) return hit;
@@ -1927,7 +2165,7 @@ async function installedServer(runtimeRoot) {
 }
 async function unpack(archive, dest) {
   if (!isWin) return runCapture("tar", ["-xf", archive, "-C", dest], { timeout: 3e5 });
-  const sysTar = join5(process.env.SystemRoot || process.env.windir || "C:\\Windows", "System32", "tar.exe");
+  const sysTar = join6(process.env.SystemRoot || process.env.windir || "C:\\Windows", "System32", "tar.exe");
   const r = await runCapture(sysTar, ["-xf", archive, "-C", dest], { timeout: 3e5 });
   if (r.code === 0) return r;
   const zip = `${archive}.zip`;
@@ -1935,7 +2173,7 @@ async function unpack(archive, dest) {
   try {
     return await runCapture("powershell", ["-NoProfile", "-Command", `Expand-Archive -LiteralPath '${zip.replace(/'/g, "''")}' -DestinationPath '${dest.replace(/'/g, "''")}' -Force`], { timeout: 3e5 });
   } finally {
-    await rm5(zip, { force: true });
+    await rm4(zip, { force: true });
   }
 }
 var installing = null;
@@ -1946,11 +2184,12 @@ function installRuntime(o) {
   return installing;
 }
 async function doInstall({ runtimeRoot, blobsDir, signal, job }) {
-  const existing = await installedServer(runtimeRoot);
-  if (existing) return existing;
+  const existing2 = await installedServer(runtimeRoot);
+  if (existing2) return existing2;
   const asset = assetFor();
   if (!asset) throw new Error(systemSupport().reason);
   job.total = asset.size;
+  job.done = (await stat6(`${blobPath(blobsDir, asset.sha256)}.part`).catch(() => null))?.size || 0;
   const blob = await ensureBlob({
     blobsDir,
     sha256: asset.sha256,
@@ -1967,22 +2206,22 @@ async function doInstall({ runtimeRoot, blobsDir, signal, job }) {
   job.message = "\u6B63\u5728\u89E3\u538B";
   const dir = runtimeDir(runtimeRoot);
   const tmp = `${dir}.tmp`;
-  await rm5(tmp, { recursive: true, force: true });
+  await rm4(tmp, { recursive: true, force: true });
   await mkdir4(tmp, { recursive: true });
   const r = await unpack(blob, tmp);
   if (r.code !== 0) throw new Error(`\u89E3\u538B\u63A8\u7406\u5F15\u64CE\u5931\u8D25\uFF1A${r.stderr.trim().slice(0, 200)}`);
-  await rm5(dir, { recursive: true, force: true });
-  await rename6(tmp, dir);
+  await rm4(dir, { recursive: true, force: true });
+  await rename(tmp, dir);
   const server = await installedServer(runtimeRoot);
   if (!server) throw new Error("\u89E3\u538B\u540E\u6CA1\u6709\u627E\u5230 llama-server\uFF0C\u5B89\u88C5\u5305\u53EF\u80FD\u4E0D\u5B8C\u6574");
   return server;
 }
 
 // src/measure.js
-var PLUGIN_VERSION = JSON.parse(readFileSync4(join6(PLUGIN_DIR, "package.json"), "utf8")).version;
+var PLUGIN_VERSION = JSON.parse(readFileSync4(join7(PLUGIN_DIR, "package.json"), "utf8")).version;
 var without = (obj, key) => Object.fromEntries(Object.entries(obj || {}).filter(([k]) => k !== key));
 async function weightsOf(desk, m) {
-  const first = basename3(m.files[0].path);
+  const first = basename4(m.files[0].path);
   return (await desk.lib.manifest(m))[first]?.sha || m.files[0].sha256;
 }
 async function measure(desk, m, info, fit) {
@@ -2095,11 +2334,11 @@ async function setSharing(desk, on) {
 
 // src/server.js
 import { spawn as spawn2 } from "node:child_process";
-import { createWriteStream as createWriteStream3, existsSync as existsSync7 } from "node:fs";
-import { mkdir as mkdir5, readFile as readFile4, rename as rename7, rm as rm6, writeFile as writeFile4 } from "node:fs/promises";
+import { createWriteStream as createWriteStream2, existsSync as existsSync7 } from "node:fs";
+import { mkdir as mkdir5, readFile as readFile4, rm as rm5, writeFile as writeFile4 } from "node:fs/promises";
 import { createServer } from "node:net";
 import { setPriority } from "node:os";
-import { dirname as dirname4, join as join7 } from "node:path";
+import { dirname as dirname6, join as join8 } from "node:path";
 
 // src/sleep.js
 var IDLE_CHOICES = [0, 10, 15, 30, 60, 120];
@@ -2132,7 +2371,7 @@ async function wake(desk, { fetchImpl = fetch } = {}) {
 function loadTimeoutMs(bytes = 0) {
   return Math.min(60 * 6e4, Math.max(10 * 6e4, bytes / (30 * 1024 ** 2) * 1e3));
 }
-var sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+var sleep3 = (ms) => new Promise((r) => setTimeout(r, ms));
 var live = /* @__PURE__ */ new Set();
 process.once("exit", () => {
   for (const c of live) {
@@ -2156,7 +2395,7 @@ async function isLlamaServer(pid) {
 }
 function missingVcRuntime(exeDir, sysRoot = process.env.SystemRoot || "C:\\Windows") {
   const dlls = ["vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll"];
-  return dlls.filter((d) => !existsSync7(join7(sysRoot, "System32", d)) && !existsSync7(join7(exeDir, d)));
+  return dlls.filter((d) => !existsSync7(join8(sysRoot, "System32", d)) && !existsSync7(join8(exeDir, d)));
 }
 function portBusy(port) {
   return new Promise((resolve2) => {
@@ -2185,7 +2424,7 @@ async function health(port) {
     return "down";
   }
 }
-function serverArgs({ modelPath, alias, port, context, gpuLayers, thinking, apiKey, idleMinutes }) {
+function serverArgs({ modelPath, alias, port, context, gpuLayers, thinking, apiKey, idleMinutes, cacheMiB, minP }) {
   const args2 = [
     "--host",
     "127.0.0.1",
@@ -2210,7 +2449,9 @@ function serverArgs({ modelPath, alias, port, context, gpuLayers, thinking, apiK
   if (gpuLayers === "auto") args2.push("--load-mode", "none");
   if (gpuLayers === "none") args2.push("-ngl", "0");
   if (!thinking) args2.push("--reasoning", "off");
+  if (Number.isFinite(minP)) args2.push("--min-p", String(minP));
   args2.push(...idleArgs(idleMinutes));
+  if (Number.isInteger(cacheMiB) && cacheMiB >= 0) args2.push("--cache-ram", String(cacheMiB));
   return args2;
 }
 function overflowIn(line) {
@@ -2230,7 +2471,7 @@ var ModelServer = class {
     this.child = null;
     this.info = null;
     this.lastError = "";
-    this.pidFile = join7(logDir, "server.json");
+    this.pidFile = join8(logDir, "server.json");
   }
   /** A llama-server we started before DSH died without stopping it (closed terminal, force quit): stop it now. */
   async reapOrphan() {
@@ -2248,7 +2489,7 @@ var ModelServer = class {
         process.kill(pid);
       } catch {
       }
-      for (let i = 0; i < 16 && alive(pid); i++) await sleep(500);
+      for (let i = 0; i < 16 && alive(pid); i++) await sleep3(500);
       if (alive(pid)) {
         try {
           process.kill(pid, "SIGKILL");
@@ -2256,12 +2497,12 @@ var ModelServer = class {
         }
       }
     }
-    await rm6(this.pidFile, { force: true });
+    await rm5(this.pidFile, { force: true });
   }
   async recordPid(pid) {
     const tmp = `${this.pidFile}.${process.pid}.tmp`;
     await writeFile4(tmp, JSON.stringify({ pid, host: process.pid }));
-    await rename7(tmp, this.pidFile);
+    await rename(tmp, this.pidFile);
   }
   /** Remove the record of our own server only: another DSH sharing the folder may have written its own since. */
   async forgetPid(pid) {
@@ -2270,7 +2511,7 @@ var ModelServer = class {
     } catch {
       return;
     }
-    await rm6(this.pidFile, { force: true });
+    await rm5(this.pidFile, { force: true });
   }
   get running() {
     return Boolean(this.child && this.child.exitCode === null);
@@ -2285,17 +2526,17 @@ var ModelServer = class {
   async start(o) {
     await this.stop();
     await this.reapOrphan();
-    const vc = vcRuntimeError(dirname4(o.exe));
+    const vc = vcRuntimeError(dirname6(o.exe));
     if (vc) throw vc;
     const port = await freePort(o.port);
     if (!port) throw new Error(`\u7AEF\u53E3 ${o.port} \u548C\u5B83\u540E\u9762\u7684 100 \u4E2A\u7AEF\u53E3\u90FD\u88AB\u5360\u7528\u4E86\uFF0C\u8BF7\u5728\u8BBE\u7F6E\u91CC\u6362\u4E00\u4E2A\u7AEF\u53E3`);
     const args2 = typeof o.args === "function" ? o.args(port) : o.args;
-    const logFile = join7(this.logDir, "server.log");
-    await mkdir5(dirname4(logFile), { recursive: true });
-    const log = createWriteStream3(logFile, { flags: "w" });
+    const logFile = join8(this.logDir, "server.log");
+    await mkdir5(dirname6(logFile), { recursive: true });
+    const log = createWriteStream2(logFile, { flags: "w" });
     log.on("error", () => {
     });
-    const child = spawn2(o.exe, args2, { cwd: dirname4(o.exe), windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn2(o.exe, args2, { cwd: dirname6(o.exe), windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
     if (process.platform === "win32" && child.pid) {
       try {
         setPriority(child.pid, 0);
@@ -2426,8 +2667,8 @@ function explain(tail, signal, code) {
 }
 
 // src/store.js
-import { mkdir as mkdir6, readFile as readFile5, rename as rename8, writeFile as writeFile5 } from "node:fs/promises";
-import { dirname as dirname5 } from "node:path";
+import { mkdir as mkdir6, readFile as readFile5, writeFile as writeFile5 } from "node:fs/promises";
+import { dirname as dirname7 } from "node:path";
 var DEFAULT_STATE = {
   port: 18080,
   thinking: false,
@@ -2445,7 +2686,9 @@ var DEFAULT_STATE = {
   apiKey: null,
   /** Model to bring back up when DSH starts; null when the user stopped it. */
   active: null,
-  /** Downloads that have not finished, by model id ({ [id]: { autoStart } }): picked up again when DSH starts. */
+  /** The folder the user's Quark client saves to; '' for the usual one. */
+  quarkDir: "",
+  /** Downloads that have not finished, by model id ({ [id]: { autoStart, whole, via } }): picked up again when DSH starts. */
   pending: {},
   /** Refresh the model list from the web (a signed file; nothing about this computer is sent). */
   onlineCatalog: true,
@@ -2494,10 +2737,10 @@ var Store = class {
     const run = this.queue.then(async () => {
       const current = await this.read();
       const next = { ...current, ...typeof patch === "function" ? patch(current) : patch };
-      await mkdir6(dirname5(this.file), { recursive: true });
+      await mkdir6(dirname7(this.file), { recursive: true });
       const tmp = `${this.file}.${process.pid}.tmp`;
       await writeFile5(tmp, JSON.stringify(next, null, 2));
-      await rename8(tmp, this.file);
+      await rename(tmp, this.file);
       this.value = next;
       return next;
     });
@@ -2510,8 +2753,7 @@ var Store = class {
 // src/desk.js
 var busyError = (msg) => Object.assign(new Error(msg), { status: 409 });
 var badRequest = (msg) => Object.assign(new Error(msg), { status: 400 });
-var DISK_MARGIN = 2 * 1024 ** 3;
-var sleep2 = (ms) => new Promise((r) => setTimeout(r, ms));
+var sleep4 = (ms) => new Promise((r) => setTimeout(r, ms));
 var Desk = class {
   /**
    * @param {any} ctx the DSH context (unused by another host)
@@ -2529,7 +2771,7 @@ var Desk = class {
     this.paths = layout(dataRoot());
     this.lib = new Library(this.paths);
     this.bundled = this.lib.catalog;
-    this.remote = new RemoteCatalog(join8(this.paths.root, "catalog-cache.json"));
+    this.remote = new RemoteCatalog(join9(this.paths.root, "catalog-cache.json"));
     this.catalogKey = "";
     this.jobs = new Jobs();
     this.store = new Store(this.paths.state);
@@ -2546,38 +2788,10 @@ var Desk = class {
     });
     return run;
   }
-  /** The data folder, or the nearest parent that already exists. */
-  existingRoot() {
-    let dir = this.paths.root;
-    while (!existsSync8(dir) && dirname6(dir) !== dir) dir = dirname6(dir);
-    return dir;
-  }
-  /** Bytes an import has to copy: files on the data folder's disk are hard-linked, files on another disk are copied. */
-  async importBytes(m, found) {
-    const here = (await stat5(this.existingRoot()).catch(() => null))?.dev;
-    let n = 0;
-    for (const f of m.files) {
-      const st = await stat5(found.files[basename4(f.path)]).catch(() => null);
-      if (!st || st.dev !== here) n += f.size;
-    }
-    return n;
-  }
-  /** Refuse work that needs more disk than is free. An unreadable disk (free === null) is not held against the user. */
-  async assertRoom(need, verb) {
-    const free = await this.freeBytes();
-    if (free !== null && need > 0 && need > free - DISK_MARGIN) {
-      throw badRequest(`\u786C\u76D8\u7A7A\u95F4\u4E0D\u591F\uFF1A\u8FD8\u8981${verb}\u7EA6 ${(need / 1024 ** 3).toFixed(1)}G\uFF0C\u5269\u4F59\u7EA6 ${(free / 1024 ** 3).toFixed(1)}G\u3002\u817E\u51FA\u7A7A\u95F4\u540E\u518D\u8BD5\uFF0C\u6216\u8005\u6362\u4E00\u4E2A\u5C0F\u4E00\u70B9\u7684\u6A21\u578B\u3002`);
-    }
-  }
   async freeBytes() {
-    const dir = this.existingRoot();
-    try {
-      const s = await statfs(dir);
-      this.diskTotalBytes = s.blocks * s.bsize;
-      return s.bavail * s.bsize;
-    } catch {
-      return null;
-    }
+    const disk = await diskSpace(this.paths.root);
+    if (disk) this.diskTotalBytes = disk.total;
+    return disk && disk.free;
   }
   /**
    * Bring lib.catalog up to date: bundled models, plus the online list when it is switched on, plus installed models
@@ -2633,7 +2847,7 @@ var Desk = class {
       const installed = await this.lib.installed(m);
       const found = installed ? null : locateModel(m, lookup);
       const missingBytes = await this.lib.remainingBytes(m);
-      const needBytes = installed ? 0 : found ? await this.importBytes(m, found) : await this.lib.roomBytes(m);
+      const needBytes = installed ? 0 : found ? await importBytes(this.paths.root, m, found) : await this.lib.roomBytes(m, await this.clientLinks(settings, settings.pending?.[m.id]?.via));
       const fitsDisk = freeBytes === null || needBytes === 0 || needBytes <= freeBytes - DISK_MARGIN;
       disk.set(m.id, { m, installed, found, missingBytes, fitsDisk });
     }
@@ -2650,13 +2864,15 @@ var Desk = class {
         tagline: r.tagline,
         tested: r.tested,
         uncensored: Boolean(r.uncensored),
-        overseas: r.source === "hf" && !r.files.every((f) => f.base),
+        overseas: r.source === "hf",
+        quark: r.quark || "",
+        quarkNeeds: r.quark ? shareNeeds(this.lib.shareBytes(r)) : "",
         fit: r.fit,
         files: r.files.map((f) => f.path),
         diskBytes: r.files.reduce((a, f) => a + f.size, 0),
         missingBytes,
         fitsDisk,
-        freedOnDelete: installed ? await this.lib.freedOnDelete(r) : 0,
+        freedOnDelete: await this.lib.freedOnDelete(r, Object.keys(settings.pending || {})),
         installed,
         found: found ? { label: found.label } : null,
         needsUpdate: this.needsUpdate(r),
@@ -2669,6 +2885,8 @@ var Desk = class {
       hardware: hw,
       support,
       models,
+      quarkFolder: settings.showUncensored ? await clientFolder(settings.quarkDir) : null,
+      // only these have shares
       settings: { ...settings, apiKey: void 0, installId: void 0, bench: void 0, failures: void 0, reports: void 0, feedback: void 0 },
       // the key stays on the host
       catalog: { online: settings.onlineCatalog !== false, issuedAt: settings.onlineCatalog !== false ? this.remote.payload?.issuedAt || null : null },
@@ -2722,25 +2940,32 @@ var Desk = class {
       job.done = 0;
       job.total = 0;
     }
-    const vc = vcRuntimeError(dirname6(exe));
+    const vc = vcRuntimeError(dirname8(exe));
     if (vc) throw vc;
     return exe;
+  }
+  /** Whether files the Quark client downloads get linked into our folder, which takes no room, instead of copied. */
+  async clientLinks(settings, via) {
+    return via === "quark" && sameDisk((await clientFolder(settings.quarkDir)).dir, this.paths.root);
   }
   /**
    * autoStart: start the model as soon as the download finishes, even if the page was closed meanwhile.
    * The download is remembered until it finishes or the user cancels it, so a DSH that was closed (or crashed)
    * half way picks it up again on the next start.
+   * via 'quark': the user fetches the file with the Quark client and this waits for it (quark.js).
    */
-  async downloadModel(id, { autoStart = false } = {}) {
+  async downloadModel(id, { autoStart = false, via = "" } = {}) {
     const m = this.lib.model(id);
     this.assertSupported(m);
     this.assertListed(m);
-    return this.jobs.start({ key: `model:${id}`, kind: "download", label: `\u4E0B\u8F7D ${m.name}`, target: id, autoStart }, async (job, signal) => {
-      await this.setPending(id, autoStart);
+    if (via !== "quark") via = "";
+    return this.jobs.start({ key: `model:${id}`, kind: "download", label: `\u4E0B\u8F7D ${m.name}`, target: id, autoStart, via }, async (job, signal) => {
+      await this.setPending(id, autoStart, via);
       try {
-        await this.assertRoom(await this.lib.roomBytes(m), "\u4E0B\u8F7D");
+        const settings = await this.store.read();
+        assertRoom(await this.freeBytes(), await this.lib.roomBytes(m, await this.clientLinks(settings, via)), "\u4E0B\u8F7D");
         await this.prepareEngine(job, signal);
-        await this.lib.download(m, job, signal, { ownSources: (await this.store.read()).ownSources });
+        await this.lib.download(m, job, signal, { ownSources: settings.ownSources, folder: via ? async () => clientFolder((await this.store.read()).quarkDir) : null });
         this.staleCatalog();
         noteEvent(this, "download", m.id);
       } catch (err) {
@@ -2754,8 +2979,8 @@ var Desk = class {
     });
   }
   /** Each download has its own entry, added and removed in one queued store step, so two downloads never clash. */
-  setPending(id, autoStart) {
-    return this.store.update((cur) => ({ pending: { ...cur.pending, [id]: { autoStart } } }));
+  setPending(id, autoStart, via) {
+    return this.store.update((cur) => ({ pending: { ...cur.pending, [id]: { autoStart, whole: true, ...via && { via } } } }));
   }
   clearPending(id) {
     return this.store.update((cur) => {
@@ -2770,7 +2995,7 @@ var Desk = class {
    * a DSH closed in between starts the model next time.
    */
   async startAfterCurrent(id) {
-    while (this.jobs.active("server") && !this.closing) await sleep2(500);
+    while (this.jobs.active("server") && !this.closing) await sleep4(500);
     if (this.closing) return;
     try {
       this.startModel(id);
@@ -2794,7 +3019,7 @@ var Desk = class {
       locate = async (name) => found.files[name] || null;
     }
     return this.jobs.start({ key: `model:${id}`, kind: "import", label: `\u5BFC\u5165 ${m.name}`, target: id, autoStart }, async (job, signal) => {
-      if (found) await this.assertRoom(await this.importBytes(m, found), "\u590D\u5236");
+      if (found) assertRoom(await this.freeBytes(), await importBytes(this.paths.root, m, found), "\u590D\u5236");
       await this.prepareEngine(job, signal);
       await this.lib.import(m, locate, job, signal);
       this.staleCatalog();
@@ -2806,12 +3031,14 @@ var Desk = class {
   }
   async deleteModel(id) {
     const m = this.lib.model(id);
+    const writing = () => this.jobs.list().some((j) => isRunningJob(j) && !j.waiting && (j.kind === "download" || j.kind === "import"));
     if (this.jobs.list().some((j) => isRunningJob(j) && j.target === id)) throw busyError("\u8FD9\u4E2A\u6A21\u578B\u6B63\u5728\u4E0B\u8F7D\u6216\u542F\u52A8\uFF0C\u5148\u53D6\u6D88\u6216\u7B49\u5B83\u5B8C\u6210\u518D\u5220\u9664");
-    if (this.jobs.list().some((j) => isRunningJob(j) && (j.kind === "download" || j.kind === "import"))) throw busyError("\u6709\u6A21\u578B\u6B63\u5728\u4E0B\u8F7D\u6216\u5BFC\u5165\uFF0C\u5B83\u4EEC\u53EF\u80FD\u5171\u7528\u6587\u4EF6\uFF0C\u7B49\u5B8C\u6210\u540E\u518D\u5220\u9664");
+    if (writing()) throw busyError("\u6709\u6A21\u578B\u6B63\u5728\u4E0B\u8F7D\u6216\u5BFC\u5165\uFF0C\u5B83\u4EEC\u53EF\u80FD\u5171\u7528\u6587\u4EF6\uFF0C\u7B49\u5B8C\u6210\u540E\u518D\u5220\u9664");
     if (this.server.status().modelId === id) await this.stopModel();
     await this.exclusive(async () => {
-      if (this.jobs.list().some((j) => isRunningJob(j) && (j.kind === "download" || j.kind === "import"))) throw busyError("\u6709\u6A21\u578B\u6B63\u5728\u4E0B\u8F7D\u6216\u5BFC\u5165\uFF0C\u5B83\u4EEC\u53EF\u80FD\u5171\u7528\u6587\u4EF6\uFF0C\u7B49\u5B8C\u6210\u540E\u518D\u5220\u9664");
-      await this.lib.remove(m);
+      if (writing()) throw busyError("\u6709\u6A21\u578B\u6B63\u5728\u4E0B\u8F7D\u6216\u5BFC\u5165\uFF0C\u5B83\u4EEC\u53EF\u80FD\u5171\u7528\u6587\u4EF6\uFF0C\u7B49\u5B8C\u6210\u540E\u518D\u5220\u9664");
+      await this.lib.remove(m, Object.keys((await this.store.read()).pending || {}));
+      await this.clearPending(id);
     });
     this.staleCatalog();
   }
@@ -2839,7 +3066,7 @@ var Desk = class {
       if (!settings.apiKey) settings = await this.store.update({ apiKey: randomBytes(24).toString("hex") });
       const makeDefault = opts.makeDefault ?? settings.makeDefault;
       const gpuLayers = hw.gpu.kind !== "apple" && !hasCard(hw) ? "none" : fit.level === "slow" || fit.split ? "auto" : "all";
-      const args2 = (layers) => (port) => serverArgs({ modelPath: this.lib.fileDest(m, m.files[0]), alias: m.id, port, context: fit.context, gpuLayers: layers, thinking: settings.thinking, apiKey: settings.apiKey, idleMinutes: settings.idleMinutes });
+      const args2 = (layers) => (port) => serverArgs({ modelPath: this.lib.fileDest(m, m.files[0]), alias: m.id, port, context: fit.context, gpuLayers: layers, thinking: settings.thinking || Boolean(m.thinks), apiKey: settings.apiKey, idleMinutes: settings.idleMinutes, cacheMiB: promptCacheMiB(fit, hw), minP: m.minP });
       cancelMeasure(this);
       try {
         this.vramShort = null;
@@ -2915,6 +3142,7 @@ var Desk = class {
     if (patch.makeDefault !== void 0) next.makeDefault = Boolean(patch.makeDefault);
     if (patch.showUncensored !== void 0) next.showUncensored = Boolean(patch.showUncensored);
     if (patch.ownSources !== void 0) next.ownSources = parseSources(patch.ownSources);
+    if (patch.quarkDir !== void 0) next.quarkDir = await typedFolder(patch.quarkDir);
     if (patch.checkUpdates !== void 0) next.checkUpdates = Boolean(patch.checkUpdates);
     if (patch.onlineCatalog !== void 0) {
       next.onlineCatalog = Boolean(patch.onlineCatalog);
@@ -2943,12 +3171,13 @@ var Desk = class {
   }
   /** Downloads cut short by closing DSH continue from their partial files. */
   async resumeDownload(pending2) {
+    await this.lib.dropPatchLeftovers(pending2 || {});
     for (const [id, entry] of Object.entries(pending2 || {})) {
       const autoStart = entry?.autoStart === true;
       const m = this.lib.catalog.find((x) => x.id === id);
       if (!m) await this.clearPending(id);
       else if (await this.lib.installed(m)) await (autoStart ? this.startAfterCurrent(id) : this.clearPending(id));
-      else await this.downloadModel(id, { autoStart }).catch(() => {
+      else await this.downloadModel(id, { autoStart, via: entry?.via }).catch(() => {
       });
     }
   }
@@ -2998,7 +3227,7 @@ async function readBody(req) {
 // src/routes.js
 import { spawn as spawn3 } from "node:child_process";
 import { mkdir as mkdir7, readFile as readFile6 } from "node:fs/promises";
-import { join as join11 } from "node:path";
+import { join as join12 } from "node:path";
 
 // src/exam-art.js
 var ARTIFACT_CSP = "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline' blob:; worker-src blob:; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; font-src data:";
@@ -3070,10 +3299,10 @@ function judge(kind, seen) {
 // src/exam.js
 import { randomUUID as randomUUID4 } from "node:crypto";
 import { readFileSync as readFileSync5 } from "node:fs";
-import { basename as basename5, join as join9 } from "node:path";
+import { basename as basename5, join as join10 } from "node:path";
 var EXAM_VERSION = 3;
 var REPORT_URL = "https://bdmx.ai/api/local-model/report";
-var PLUGIN_VERSION2 = JSON.parse(readFileSync5(join9(PLUGIN_DIR, "package.json"), "utf8")).version;
+var PLUGIN_VERSION2 = JSON.parse(readFileSync5(join10(PLUGIN_DIR, "package.json"), "utf8")).version;
 var clean = (text2) => String(text2 || "").replace(/<think>[\s\S]*?<\/think>/g, "").replace(/```[a-z]*\n?/gi, "").replace(/```/g, "").trim();
 var hanzi = (text2) => (text2.match(/[一-鿿]/g) || []).length;
 var NEEDLE = "\u53E6\u5916\uFF0C\u4E0B\u5468\u4E09\u7684\u4F1A\u8BAE\u5BA4\u9884\u8BA2\u7F16\u53F7\u662F K-5827\u3002";
@@ -3348,7 +3577,7 @@ async function recordVerdict(desk, id, taskId, seen) {
 
 // src/suggest.js
 import { readFileSync as readFileSync6 } from "node:fs";
-import { join as join10 } from "node:path";
+import { join as join11 } from "node:path";
 var SUGGEST_URL = "https://bdmx.ai/api/local-model/suggest";
 var SUGGEST_VERSION = 1;
 var NEED_MAX = 2e3;
@@ -3359,7 +3588,7 @@ function contactProblem(contact) {
   if (contact.includes("@") && !EMAIL.test(contact)) return "\u90AE\u7BB1\u597D\u50CF\u6CA1\u5199\u5168\uFF0C\u8BF7\u68C0\u67E5\u4E00\u4E0B";
   return null;
 }
-var PLUGIN_VERSION3 = JSON.parse(readFileSync6(join10(PLUGIN_DIR, "package.json"), "utf8")).version;
+var PLUGIN_VERSION3 = JSON.parse(readFileSync6(join11(PLUGIN_DIR, "package.json"), "utf8")).version;
 var fail = (message, status) => Object.assign(new Error(message), { status });
 function suggestPayload({ contact, need, hw }) {
   const c = hw ? computerInfo(hw) : null;
@@ -3413,7 +3642,7 @@ async function route(desk, req, res, path, query) {
       case "state":
         return json(res, 200, await desk.state({ refresh: Boolean(query.get("refresh")) }));
       case "log": {
-        const text2 = await readFile6(join11(desk.paths.logs, "server.log"), "utf8").catch(() => "");
+        const text2 = await readFile6(join12(desk.paths.logs, "server.log"), "utf8").catch(() => "");
         return json(res, 200, { log: text2.slice(-2e4) });
       }
       // What the chat's input box asks every few seconds: nothing but whether the model is resting or waking.
@@ -3446,7 +3675,7 @@ async function route(desk, req, res, path, query) {
     case "runtime/install":
       return json(res, 200, { job: desk.installRuntime() });
     case "model/download":
-      return json(res, 200, { job: await desk.downloadModel(body.id, { autoStart: body.autoStart === true }) });
+      return json(res, 200, { job: await desk.downloadModel(body.id, { autoStart: body.autoStart === true, via: body.via }) });
     case "model/import":
       return json(res, 200, { job: await desk.importModel(body.id, body.dir, { autoStart: body.autoStart === true }) });
     case "model/delete":
@@ -3489,13 +3718,13 @@ async function route(desk, req, res, path, query) {
 }
 
 // wb/link.js
-import { chmod, mkdir as mkdir8, readFile as readFile7, rename as rename9, rm as rm7, stat as stat6, writeFile as writeFile6 } from "node:fs/promises";
-import { homedir as homedir3 } from "node:os";
-import { dirname as dirname7, join as join12 } from "node:path";
+import { chmod, mkdir as mkdir8, readFile as readFile7, rename as rename2, rm as rm6, stat as stat7, writeFile as writeFile6 } from "node:fs/promises";
+import { homedir as homedir4 } from "node:os";
+import { dirname as dirname9, join as join13 } from "node:path";
 var LOCAL = "http://127.0.0.1:";
 var MAX_OUTPUT = 8192;
 function modelsFile(env = process.env) {
-  return join12(env.WORKBUDDY_CONFIG_DIR || join12(homedir3(), ".workbuddy"), "models.json");
+  return join13(env.WORKBUDDY_CONFIG_DIR || join13(homedir4(), ".workbuddy"), "models.json");
 }
 async function readList(file) {
   let text2;
@@ -3514,15 +3743,15 @@ async function edit(file, change) {
   const list = await readList(file);
   const next = change(list);
   if (next === list) return;
-  await mkdir8(dirname7(file), { recursive: true });
-  const mode = ((await stat6(file).catch(() => null))?.mode ?? 384) & 511;
+  await mkdir8(dirname9(file), { recursive: true });
+  const mode = ((await stat7(file).catch(() => null))?.mode ?? 384) & 511;
   const tmp = `${file}.${process.pid}.tmp`;
   await writeFile6(tmp, `${JSON.stringify(next, null, 2)}
 `, { mode });
   await chmod(tmp, mode);
-  await rename9(tmp, file);
+  await rename2(tmp, file);
 }
-async function readRecord(file) {
+async function readRecord2(file) {
   try {
     return JSON.parse(await readFile7(file, "utf8"));
   } catch {
@@ -3553,25 +3782,25 @@ function workbuddyLink(recordFile, file = modelsFile()) {
     status: () => last,
     async register(info, { apiKey } = {}) {
       const entry = entryFor(info, apiKey);
-      const prev = await readRecord(recordFile);
+      const prev = await readRecord2(recordFile);
       await writeFile6(recordFile, JSON.stringify({ id: entry.id, url: entry.url, prev: prev ? { id: prev.id, url: prev.url } : null }));
       await edit(file, (list) => [...list.filter((e) => !same(prev)(e) && !same(entry)(e)), entry]);
       last = { available: true, registered: true, modelId: entry.id, name: entry.name, baseURL: entry.url };
       return { registered: true, isDefault: false };
     },
     async unregister() {
-      const rec = await readRecord(recordFile);
+      const rec = await readRecord2(recordFile);
       await edit(file, (list) => {
         const kept = list.filter((e) => !same(rec)(e) && !same(rec?.prev)(e));
         return kept.length === list.length ? list : kept;
       });
-      await rm7(recordFile, { force: true });
+      await rm6(recordFile, { force: true });
       last = { available: true, registered: false };
       return false;
     },
     /** What the file says now (the user may have removed our entry by hand). */
     async read() {
-      const rec = await readRecord(recordFile);
+      const rec = await readRecord2(recordFile);
       const entry = (await readList(file)).find(same(rec));
       last = entry ? { available: true, registered: true, modelId: entry.id, name: entry.name, baseURL: entry.url } : { available: true, registered: false };
       return last;
@@ -3584,9 +3813,9 @@ var WB_CONTEXTS = [131072, 65536];
 var ALLOWED = /* @__PURE__ */ new Set(["state", "log", "model/download", "model/import", "model/delete", "model/start", "model/stop", "job/cancel", "settings", "open-folder"]);
 var WATCH_MS = 5e3;
 function dataRoot2(env = process.env) {
-  return env.WORKBUDDY_LOCAL_MODEL_HOME || join13(homedir4(), ".bdmx", "workbuddy-local-model");
+  return env.WORKBUDDY_LOCAL_MODEL_HOME || join14(homedir5(), ".bdmx", "workbuddy-local-model");
 }
-var infoFile = (root) => join13(root, "daemon.json");
+var infoFile = (root) => join14(root, "daemon.json");
 function alive2(pid) {
   try {
     process.kill(pid, 0);
@@ -3598,7 +3827,7 @@ function alive2(pid) {
 async function takeLock(file) {
   for (let i = 0; i < 3; i++) {
     try {
-      const fh = await open3(file, "wx");
+      const fh = await open2(file, "wx");
       await fh.writeFile(String(process.pid));
       await fh.close();
       await new Promise((r) => setTimeout(r, 300));
@@ -3608,9 +3837,9 @@ async function takeLock(file) {
       const text2 = await readFile8(file, "utf8").catch(() => null);
       const pid = Number(text2);
       if (pid > 0 && pid !== process.pid && alive2(pid)) return false;
-      if (!text2 && Date.now() - ((await stat7(file).catch(() => null))?.mtimeMs ?? 0) < 1e4) return false;
+      if (!text2 && Date.now() - ((await stat8(file).catch(() => null))?.mtimeMs ?? 0) < 1e4) return false;
       if (await readFile8(file, "utf8").catch(() => null) !== text2) continue;
-      await rm8(file, { force: true });
+      await rm7(file, { force: true });
     }
   }
   return false;
@@ -3619,7 +3848,7 @@ async function runDaemon({ watch = [] } = {}) {
   const root = dataRoot2();
   process.env.LOCAL_MODEL_HOME = root;
   await mkdir9(root, { recursive: true });
-  const lockFile = join13(root, "daemon.lock");
+  const lockFile = join14(root, "daemon.lock");
   let locked = false;
   for (let i = 0; i < 30 && !(locked = await takeLock(lockFile)); i++) await new Promise((r) => setTimeout(r, 500));
   if (!locked) {
@@ -3627,8 +3856,8 @@ async function runDaemon({ watch = [] } = {}) {
     return;
   }
   let desk;
-  const link2 = workbuddyLink(join13(root, "workbuddy-entry.json"));
-  const dshBlobs = join13(process.env.DSH_HOME || join13(homedir4(), ".dsh"), "local-model", "blobs");
+  const link2 = workbuddyLink(join14(root, "workbuddy-entry.json"));
+  const dshBlobs = join14(process.env.DSH_HOME || join14(homedir5(), ".dsh"), "local-model", "blobs");
   desk = new Desk(null, { link: link2, contexts: WB_CONTEXTS, roots: { ...searchRoots(), dsh: [dshBlobs] } });
   await link2.read().catch(() => {
   });
@@ -3664,7 +3893,7 @@ async function runDaemon({ watch = [] } = {}) {
   const file = infoFile(root);
   const tmp = `${file}.${process.pid}.tmp`;
   await writeFile7(tmp, JSON.stringify({ pid: process.pid, port, token }), { mode: 384 });
-  await rename10(tmp, file);
+  await rename3(tmp, file);
   console.log(`${(/* @__PURE__ */ new Date()).toISOString()} daemon ${process.pid} on 127.0.0.1:${port}, watching ${[...watched].join(",") || "nothing"}`);
   const close = async (why) => {
     if (closing) return;
@@ -3675,8 +3904,8 @@ async function runDaemon({ watch = [] } = {}) {
     await Promise.race([desk.server.stop(), new Promise((r) => setTimeout(r, 1e4))]);
     server.close();
     const rec = JSON.parse(await readFile8(file, "utf8").catch(() => "{}"));
-    if (rec.pid === process.pid) await rm8(file, { force: true });
-    await rm8(lockFile, { force: true });
+    if (rec.pid === process.pid) await rm7(file, { force: true });
+    await rm7(lockFile, { force: true });
     process.exit(0);
   };
   for (const s of ["SIGTERM", "SIGINT", "SIGHUP"]) process.on(s, () => {
@@ -3704,7 +3933,7 @@ async function resume(desk) {
 }
 
 // wb/client.js
-var sleep3 = (ms) => new Promise((r) => setTimeout(r, ms));
+var sleep5 = (ms) => new Promise((r) => setTimeout(r, ms));
 async function readInfo(root) {
   try {
     return JSON.parse(await readFile9(infoFile(root), "utf8"));
@@ -3729,8 +3958,8 @@ async function hostPid() {
   return /^cmd\.exe$/i.test(name || "") && Number(parent) > 0 ? Number(parent) : process.ppid;
 }
 async function spawnDaemon(root, entry, watchPid) {
-  await mkdir10(join14(root, "logs"), { recursive: true });
-  const out = openSync(join14(root, "logs", "daemon.log"), "a");
+  await mkdir10(join15(root, "logs"), { recursive: true });
+  const out = openSync(join15(root, "logs", "daemon.log"), "a");
   const child = spawn4(process.execPath, [entry, "daemon", "--watch", String(watchPid)], {
     detached: true,
     stdio: ["ignore", out, out],
@@ -3761,11 +3990,11 @@ var DaemonClient = class {
     if (!await ping(info)) {
       await spawnDaemon(this.root, this.entry, this.watchPid);
       for (let i = 0; i < 120; i++) {
-        await sleep3(250);
+        await sleep5(250);
         info = await readInfo(this.root);
         if (await ping(info)) break;
       }
-      if (!await ping(info)) throw new Error(`\u672C\u5730\u6A21\u578B\u540E\u53F0\u6CA1\u80FD\u542F\u52A8\uFF0C\u65E5\u5FD7\u5728 ${join14(this.root, "logs", "daemon.log")}`);
+      if (!await ping(info)) throw new Error(`\u672C\u5730\u6A21\u578B\u540E\u53F0\u6CA1\u80FD\u542F\u52A8\uFF0C\u65E5\u5FD7\u5728 ${join15(this.root, "logs", "daemon.log")}`);
     }
     this.info = info;
     await this.raw("GET", `watch?pid=${this.watchPid}`).catch(() => {
@@ -3854,13 +4083,14 @@ var TOOLS = [
   },
   {
     name: "local_model_setup",
-    description: "\u4E00\u6B65\u88C5\u597D\u5E76\u542F\u52A8\u4E00\u4E2A\u672C\u5730\u6A21\u578B\uFF1A\u5DF2\u4E0B\u8F7D\u5C31\u76F4\u63A5\u542F\u52A8\uFF1B\u7535\u8111\u91CC\u5DF2\u6709\uFF08LM Studio\u3001Ollama \u7B49\u4E0B\u8F7D\u8FC7\uFF09\u5C31\u5BFC\u5165\uFF1B\u5426\u5219\u4ECE\u9B54\u642D\u4E0B\u8F7D\uFF0C\u4E0B\u8F7D\u5B8C\u81EA\u52A8\u542F\u52A8\uFF0C\u542F\u52A8\u540E\u81EA\u52A8\u52A0\u5230 WorkBuddy \u7684\u6A21\u578B\u5217\u8868\u3002\u4E0B\u8F7D\u5728\u540E\u53F0\u8FDB\u884C\uFF0C\u5173\u6389\u8FD9\u4E2A\u5BF9\u8BDD\u4E5F\u4E0D\u4F1A\u4E2D\u65AD\uFF0C\u7528 local_model_progress \u67E5\u8FDB\u5EA6\u3002\u4E0D\u586B model_id \u5C31\u7528\u63A8\u8350\u7684\u6A21\u578B\u3002",
+    description: "\u4E00\u6B65\u88C5\u597D\u5E76\u542F\u52A8\u4E00\u4E2A\u672C\u5730\u6A21\u578B\uFF1A\u5DF2\u4E0B\u8F7D\u5C31\u76F4\u63A5\u542F\u52A8\uFF1B\u7535\u8111\u91CC\u5DF2\u6709\uFF08LM Studio\u3001Ollama \u7B49\u4E0B\u8F7D\u8FC7\uFF09\u5C31\u5BFC\u5165\uFF1B\u5426\u5219\u4ECE\u7F51\u4E0A\u4E0B\u8F7D\uFF08\u5B98\u65B9\u7248\u8D70\u9B54\u642D\uFF1B\u53BB\u62D2\u7B54\u7248\u8D70\u6D77\u5916\u7684 Hugging Face\uFF0C\u56FD\u5185\u53EF\u80FD\u5F88\u6162\uFF0C\u4E0B\u4E0D\u52A8\u7684\u8BDD\u6709\u5938\u514B\u7F51\u76D8\u4F1A\u5458\u7684\u7528\u6237\u53EF\u4EE5\u6539\u8D70\u5938\u514B\uFF09\uFF0C\u4E0B\u8F7D\u5B8C\u81EA\u52A8\u542F\u52A8\uFF0C\u542F\u52A8\u540E\u81EA\u52A8\u52A0\u5230 WorkBuddy \u7684\u6A21\u578B\u5217\u8868\u3002\u4E0B\u8F7D\u5728\u540E\u53F0\u8FDB\u884C\uFF0C\u5173\u6389\u8FD9\u4E2A\u5BF9\u8BDD\u4E5F\u4E0D\u4F1A\u4E2D\u65AD\uFF0C\u7528 local_model_progress \u67E5\u8FDB\u5EA6\u3002\u4E0D\u586B model_id \u5C31\u7528\u63A8\u8350\u7684\u6A21\u578B\u3002",
     inputSchema: {
       type: "object",
       properties: {
         model_id: { type: "string", description: "local_model_overview \u91CC\u5217\u51FA\u7684 id\uFF1B\u4E0D\u586B\u5C31\u7528\u63A8\u8350\u7684" },
         folder: { type: "string", description: "\u53EF\u9009\uFF1A\u7528\u6237\u81EA\u5DF1\u4E0B\u8F7D\u7684\u6A21\u578B\u6587\u4EF6\u6240\u5728\u7684\u6587\u4EF6\u5939\uFF0C\u586B\u4E86\u5C31\u4ECE\u8FD9\u91CC\u5BFC\u5165\uFF0C\u4E0D\u4E0B\u8F7D" },
-        force: { type: "boolean", description: "\u4E0A\u6B21\u8FD4\u56DE\u5185\u5B58\u4E0D\u591F\u7684\u63D0\u9192\u3001\u7528\u6237\u770B\u8FC7\u540E\u4ECD\u575A\u6301\u542F\u52A8\u65F6\u624D\u586B true" }
+        force: { type: "boolean", description: "\u4E0A\u6B21\u8FD4\u56DE\u5185\u5B58\u4E0D\u591F\u7684\u63D0\u9192\u3001\u7528\u6237\u770B\u8FC7\u540E\u4ECD\u575A\u6301\u542F\u52A8\u65F6\u624D\u586B true" },
+        from_quark: { type: "boolean", description: "\u53BB\u62D2\u7B54\u7248\u6539\u4ECE\u5938\u514B\u7F51\u76D8\u4E0B\u8F7D\u3002\u5148\u4ECE\u6D77\u5916\u4E0B\uFF0C\u4E0B\u4E0D\u52A8\u3001\u7528\u6237\u53C8\u8BF4\u81EA\u5DF1\u6709\u5938\u514B\u7F51\u76D8\u4F1A\u5458\u65F6\u624D\u586B true\u3002\u4F1A\u8FD4\u56DE\u4E00\u4E2A\u94FE\u63A5\u548C\u8981\u505A\u7684\u4E24\u6B65\uFF0C\u539F\u6837\u544A\u8BC9\u7528\u6237\uFF0C\u4E0B\u5B8C\u81EA\u52A8\u88C5\u597D" }
       }
     }
   },
@@ -3886,19 +4116,20 @@ var TOOLS = [
   },
   {
     name: "local_model_settings",
-    description: "\u6539\u672C\u5730\u6A21\u578B\u7684\u8BBE\u7F6E\u3002show_uncensored\uFF1A\u662F\u5426\u5217\u51FA\u793E\u533A\u505A\u7684\u53BB\u62D2\u7B54\u7248\uFF08\u53EF\u80FD\u751F\u6210\u4E0D\u5F53\u5185\u5BB9\uFF0C\u7528\u6237\u660E\u786E\u8981\u6C42\u624D\u6253\u5F00\uFF09\uFF1Bidle_minutes\uFF1A\u591A\u5C11\u5206\u949F\u6CA1\u7528\u5C31\u8BA9\u51FA\u5185\u5B58\uFF080 \u8868\u793A\u4E0D\u8BA9\uFF0C\u53EF\u9009 0\u300110\u300115\u300130\u300160\u3001120\uFF09\uFF1Bthinking\uFF1A\u662F\u5426\u5F00\u6DF1\u5EA6\u601D\u8003\uFF08\u66F4\u6162\uFF09\uFF1Bshare_bench\uFF1A\u662F\u5426\u533F\u540D\u5206\u4EAB\u6D4B\u901F\u7ED3\u679C\uFF0C\u9ED8\u8BA4\u5173\u3002\u6539 thinking \u6216 idle_minutes \u540E\u8981\u91CD\u65B0\u542F\u52A8\u6A21\u578B\u624D\u751F\u6548\u3002",
+    description: "\u6539\u672C\u5730\u6A21\u578B\u7684\u8BBE\u7F6E\u3002show_uncensored\uFF1A\u662F\u5426\u5217\u51FA\u793E\u533A\u505A\u7684\u53BB\u62D2\u7B54\u7248\uFF08\u53EF\u80FD\u751F\u6210\u4E0D\u5F53\u5185\u5BB9\uFF0C\u7528\u6237\u660E\u786E\u8981\u6C42\u624D\u6253\u5F00\uFF09\uFF1Bidle_minutes\uFF1A\u591A\u5C11\u5206\u949F\u6CA1\u7528\u5C31\u8BA9\u51FA\u5185\u5B58\uFF080 \u8868\u793A\u4E0D\u8BA9\uFF0C\u53EF\u9009 0\u300110\u300115\u300130\u300160\u3001120\uFF09\uFF1Bthinking\uFF1A\u662F\u5426\u5F00\u6DF1\u5EA6\u601D\u8003\uFF08\u66F4\u6162\uFF1B\u9762\u58C1\u6A21\u578B\u4E00\u76F4\u5F00\u7740\uFF0C\u4E0D\u53D7\u5B83\u5F71\u54CD\uFF09\uFF1Bshare_bench\uFF1A\u662F\u5426\u533F\u540D\u5206\u4EAB\u6D4B\u901F\u7ED3\u679C\uFF0C\u9ED8\u8BA4\u5173\u3002\u6539 thinking \u6216 idle_minutes \u540E\u8981\u91CD\u65B0\u542F\u52A8\u6A21\u578B\u624D\u751F\u6548\u3002",
     inputSchema: {
       type: "object",
       properties: {
         show_uncensored: { type: "boolean" },
         idle_minutes: { type: "number" },
         thinking: { type: "boolean" },
+        quark_dir: { type: "string", description: "\u5938\u514B\u5BA2\u6237\u7AEF\u628A\u6587\u4EF6\u4E0B\u5230\u54EA\u4E2A\u6587\u4EF6\u5939\uFF08\u4ECE\u5938\u514B\u4E0B\u8F7D\u65F6\u63D2\u4EF6\u5728\u8FD9\u91CC\u7B49\u6587\u4EF6\uFF09" },
         share_bench: { type: "boolean", description: "\u662F\u5426\u628A\u8FD9\u53F0\u7535\u8111\u7684\u914D\u7F6E\u548C\u6A21\u578B\u6D4B\u901F\u7ED3\u679C\u533F\u540D\u5206\u4EAB\u7ED9 bdmx.ai\uFF08\u5E2E\u522B\u4EBA\u5224\u65AD\u4EC0\u4E48\u7535\u8111\u80FD\u8DD1\u4EC0\u4E48\uFF09\uFF0C\u9ED8\u8BA4\u5173\uFF0C\u7528\u6237\u660E\u786E\u540C\u610F\u624D\u6253\u5F00" }
       }
     }
   }
 ];
-var sleep4 = (ms) => new Promise((r) => setTimeout(r, ms));
+var sleep6 = (ms) => new Promise((r) => setTimeout(r, ms));
 var signature = (st) => JSON.stringify([st.server.running, st.server.ready, st.server.modelId, st.jobs.map((j) => [j.id, j.status, j.message])]);
 async function callTool(daemon, name, args2 = {}) {
   const state = () => daemon.get("state");
@@ -3913,6 +4144,7 @@ async function callTool(daemon, name, args2 = {}) {
       const m = st.models.find((x) => x.id === id);
       if (!m) return id ? `\u6CA1\u6709 id \u4E3A ${id} \u7684\u6A21\u578B\uFF08\u53BB\u62D2\u7B54\u7248\u8981\u5148\u6253\u5F00 show_uncensored\uFF09\u3002\u5148\u8C03\u7528 local_model_overview \u770B\u53EF\u9009\u7684 id\u3002` : "\u8FD9\u53F0\u7535\u8111\u6CA1\u6709\u80FD\u8DD1\u7684\u6A21\u578B\u3002";
       if (!m.fit.context) return `${m.name} \u7528\u4E0D\u4E86\uFF1A${m.fit.reason}`;
+      const quark = args2.from_quark === true && Boolean(m.quark);
       const warn = m.fit.level === "no" ? `\u6CE8\u610F\uFF1A${m.name} \u5728\u8FD9\u53F0\u7535\u8111\u4E0A\u8DD1\u4E0D\u52A8\uFF08${m.fit.reason}\uFF09\uFF0C\u4ECD\u6309\u7528\u6237\u8981\u6C42\u7EE7\u7EED\u3002
 ` : "";
       let job;
@@ -3923,8 +4155,17 @@ async function callTool(daemon, name, args2 = {}) {
         job = r.job;
         if (job.target !== id) return `\u73B0\u5728\u6B63\u5728\u542F\u52A8\u53E6\u4E00\u4E2A\u6A21\u578B\uFF08${st.models.find((x) => x.id === job.target)?.name || job.target}\uFF09\uFF0C\u7B49\u5B83\u597D\u4E86\u518D\u6362\u6210 ${m.name}\u3002`;
       } else if (m.found) job = (await daemon.post("model/import", { id, autoStart: true })).job;
-      else job = (await daemon.post("model/download", { id, autoStart: true })).job;
-      const what = args2.folder ? `\u4ECE ${args2.folder} \u5BFC\u5165` : m.installed ? "\u542F\u52A8" : m.found ? `\u4ECE${m.found.label}\u5BFC\u5165\uFF08\u4E0D\u7528\u91CD\u65B0\u4E0B\u8F7D\uFF09` : `\u4ECE\u9B54\u642D\u4E0B\u8F7D\uFF08${gb2(m.missingBytes)}\uFF09`;
+      else job = (await daemon.post("model/download", { id, autoStart: true, via: quark ? "quark" : "direct" })).job;
+      if (job.kind === "download") {
+        if (quark && job.via !== "quark") return `${m.name} \u5DF2\u7ECF\u5728\u4ECE\u6D77\u5916\u4E0B\u8F7D\u4E86\u3002\u8981\u6539\u4ECE\u5938\u514B\u7F51\u76D8\u4E0B\uFF0C\u5148\u7528 local_model_cancel \u53D6\u6D88\uFF0C\u518D\u91CD\u65B0\u8C03\u7528\u3002`;
+        if (!quark && job.via === "quark") return `${m.name} \u6B63\u5728\u7B49\u7528\u6237\u4ECE\u5938\u514B\u7F51\u76D8\u4E0B\u597D\uFF0C\u6CA1\u6709\u4ECE\u6D77\u5916\u4E0B\u8F7D\u3002\u8981\u6539\u6210\u4ECE\u6D77\u5916\u76F4\u63A5\u4E0B\uFF0C\u5148\u7528 local_model_cancel \u53D6\u6D88\uFF0C\u518D\u91CD\u65B0\u8C03\u7528\u3002\u5F53\u524D\uFF1A${job.message}`;
+        if (quark) return `${warn}\u8BF7\u7528\u6237\u7167\u7740\u505A\uFF1A
+1. \u6253\u5F00 ${m.quark} \uFF0C\u767B\u5F55\u5938\u514B\uFF0C\u70B9\u300C\u4E0B\u8F7D\u300D\u6309\u94AE\u3002
+2. \u5938\u514B\u95EE\u5B58\u5230\u54EA\u91CC\u65F6\uFF0C\u9009${st.quarkFolder.text}\u3002\u5B58\u5230\u4E86\u522B\u5904\u7684\u8BDD\uFF0C\u7528 local_model_settings \u7684 quark_dir \u6539\u8FC7\u6765\u3002
+${m.quarkNeeds}
+\u4E0B\u5B8C\u4F1A\u81EA\u52A8\u6838\u5BF9\u3001\u542F\u52A8\u5E76\u52A0\u5230 WorkBuddy \u7684\u6A21\u578B\u5217\u8868\u3002`;
+      }
+      const what = args2.folder ? `\u4ECE ${args2.folder} \u5BFC\u5165` : m.installed ? "\u542F\u52A8" : m.found ? `\u4ECE${m.found.label}\u5BFC\u5165\uFF08\u4E0D\u7528\u91CD\u65B0\u4E0B\u8F7D\uFF09` : m.overseas ? `\u4ECE\u6D77\u5916\u7684 Hugging Face \u4E0B\u8F7D\uFF08${gb2(m.missingBytes)}\uFF0C\u56FD\u5185\u53EF\u80FD\u5F88\u6162\uFF09` : `\u4ECE\u9B54\u642D\u4E0B\u8F7D\uFF08${gb2(m.missingBytes)}\uFF09`;
       return `${warn}\u5DF2\u5F00\u59CB\uFF1A${m.name}\uFF0C${what}\uFF0C\u5B8C\u6210\u540E\u81EA\u52A8\u542F\u52A8\u5E76\u52A0\u5230 WorkBuddy \u7684\u6A21\u578B\u5217\u8868\u3002\u4EFB\u52A1\u5728\u540E\u53F0\u8FD0\u884C\uFF0C\u5173\u6389\u8FD9\u4E2A\u5BF9\u8BDD\u4E5F\u4E0D\u4F1A\u4E2D\u65AD\u3002\u5F53\u524D\uFF1A${job.message}\u3002\u7528 local_model_progress \u67E5\u8FDB\u5EA6\u3002`;
     }
     case "local_model_progress": {
@@ -3933,7 +4174,7 @@ async function callTool(daemon, name, args2 = {}) {
       const first = signature(st);
       for (let t = 0; t < wait; t += 2) {
         if (!st.jobs.some((j) => j.status === "running")) break;
-        await sleep4(2e3);
+        await sleep6(2e3);
         st = await state();
         if (signature(st) !== first) break;
       }
@@ -3963,6 +4204,7 @@ async function callTool(daemon, name, args2 = {}) {
       if (args2.idle_minutes !== void 0) patch.idleMinutes = Number(args2.idle_minutes);
       if (args2.thinking !== void 0) patch.thinking = Boolean(args2.thinking);
       if (args2.share_bench !== void 0) patch.shareBench = Boolean(args2.share_bench);
+      if (args2.quark_dir !== void 0) patch.quarkDir = String(args2.quark_dir);
       await daemon.post("settings", patch);
       return `\u5DF2\u4FDD\u5B58\uFF1A${JSON.stringify(patch)}`;
     }
@@ -3972,7 +4214,7 @@ async function callTool(daemon, name, args2 = {}) {
 }
 
 // wb/main.js
-var VERSION = true ? "0.1.12" : "dev";
+var VERSION = true ? "0.1.13" : "dev";
 function serveMcp() {
   const daemon = new DaemonClient(fileURLToPath2(import.meta.url));
   daemon.ensure().catch((err) => process.stderr.write(`${err.message}
@@ -3989,7 +4231,7 @@ function serveMcp() {
           protocolVersion: params?.protocolVersion || "2025-06-18",
           capabilities: { tools: {} },
           serverInfo: { name: "local-model", version: VERSION },
-          instructions: "\u672C\u5730\u6A21\u578B\uFF1A\u5728\u8FD9\u53F0\u7535\u8111\u4E0A\u4E0B\u8F7D\u3001\u542F\u52A8\u5F00\u6E90\u5927\u6A21\u578B\uFF08\u5343\u95EE\u7B49\uFF09\uFF0C\u5E76\u52A0\u5230 WorkBuddy \u7684\u6A21\u578B\u5217\u8868\u3002\u8FD9\u4E9B\u662F\u5DE5\u5177\uFF0C\u4E0D\u662F\u547D\u4EE4\u884C\u547D\u4EE4\uFF1A\u770B\u4E0D\u5230\u65F6\u5148\u7528 ToolSearch \u641C local_model \u52A0\u8F7D\uFF0C\u518D\u76F4\u63A5\u8C03\u7528\u3002"
+          instructions: "\u672C\u5730\u6A21\u578B\uFF1A\u5728\u8FD9\u53F0\u7535\u8111\u4E0A\u4E0B\u8F7D\u3001\u542F\u52A8\u5F00\u6E90\u5927\u6A21\u578B\uFF08\u5343\u95EE\u3001\u9762\u58C1\u7B49\uFF09\uFF0C\u5E76\u52A0\u5230 WorkBuddy \u7684\u6A21\u578B\u5217\u8868\u3002\u8FD9\u4E9B\u662F\u5DE5\u5177\uFF0C\u4E0D\u662F\u547D\u4EE4\u884C\u547D\u4EE4\uFF1A\u770B\u4E0D\u5230\u65F6\u5148\u7528 ToolSearch \u641C local_model \u52A0\u8F7D\uFF0C\u518D\u76F4\u63A5\u8C03\u7528\u3002"
         });
       case "tools/list":
         return reply(id, { tools: TOOLS });
