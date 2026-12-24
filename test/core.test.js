@@ -137,6 +137,10 @@ test('server arguments', () => {
   const a = serverArgs({ modelPath: '/m.gguf', alias: 'x', port: 18080, context: 65536, gpuLayers: 'all', thinking: false })
   assert.ok(!a.includes('--cache-ram'), 'no figure: llama-server keeps its default')
   assert.deepEqual(serverArgs({ modelPath: '/m.gguf', alias: 'x', port: 1, context: 32768, gpuLayers: 'none', cacheMiB: 0 }).slice(-2), ['--cache-ram', '0'])
+  // What a maker advises, for a model whose entry says so; the others keep the engine's own.
+  const said = serverArgs({ modelPath: '/m.gguf', alias: 'x', port: 1, context: 32768, gpuLayers: 'all', thinking: true, minP: 0 })
+  assert.equal(said[said.indexOf('--min-p') + 1], '0')
+  assert.ok(!said.includes('--reasoning') && !a.includes('--min-p'))
   assert.ok(a.includes('-ngl') && a.includes('999'))
   assert.equal(a[a.indexOf('--host') + 1], '127.0.0.1')
   assert.equal(a[a.indexOf('--reasoning') + 1], 'off')
@@ -466,6 +470,28 @@ test('memory modules: generation, running speed and count, as read on Windows', 
   assert.deepEqual([shared.ramType, shared.ramMHz, shared.ramSticks], ['DDR4', 2667, 2])
   const mac = computerInfo({ ...pc, ram: undefined })
   assert.deepEqual([mac.ramType, mac.ramMHz, mac.ramSticks], ['', 0, 0])
+})
+
+test('the MiniCPM5 models are there to choose, and take nobody\'s recommendation', () => {
+  const m15 = catalog.find(m => m.id === 'minicpm5-15b-q4'), m2 = catalog.find(m => m.id === 'minicpm5-2b-q4')
+  // Without thinking both lost files they had to rename or sort out (the 15B in 5 of 29 runs, the 2B in 3 of 12); with
+  // it neither did (15 and 18 runs; DSH on a 64 GB MacBook, 2026-12-24). So they always think.
+  for (const m of [m15, m2]) assert.deepEqual([m.thinks, m.minP], [true, 0])
+  // 9B does everyday jobs as well as the 15B, in 3 GB less.
+  for (const hw of [mac(16), mac(24), nv(12, 32), nv(16, 32)]) assert.equal(rankCatalog(catalog, hw).recommended, 'qwen3.5-9b-q4')
+  assert.equal(fitModel(m15, mac(16)).level, 'ok')
+  assert.equal(fitModel(m15, mac(24)).level, 'smooth')
+  // The 2B runs smoothly on an 8 GB MacBook, where 4B only just does, but gets more jobs wrong (5 of 24, 4B 4 of 30).
+  assert.ok(m2.chatOnly)
+  assert.equal(fitModel(m2, mac(8)).level, 'smooth')
+  assert.equal(rankCatalog(catalog, mac(8)).recommended, 'qwen3.5-4b-q4')
+  // Both come from the maker, who names them for llama.cpp b12847 on; b12973 is the build they were tried with. The
+  // memory of a talk as that build reports it (-v, 65536 context): 1792 and 2688 MiB, and no state besides.
+  for (const [m, mib] of [[m15, 1792], [m2, 2688]]) {
+    assert.match(m.repo, /^OpenBMB\//)
+    assert.equal(m.minRuntimeBuild, 12973)
+    assert.equal(m.kvBytesPerToken * 65536, mib * 1024 * 1024)
+  }
 })
 
 test('Qwen3.5 2B is listed but recommended only where nothing else can run', () => {

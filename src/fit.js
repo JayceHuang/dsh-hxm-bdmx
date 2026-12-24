@@ -151,8 +151,9 @@ export function rankCatalog(models, hw, fitsDisk = () => true, wanted = 0, conte
   // same way among themselves; whether it is shown is up to the caller (only once the user has turned them on).
   // When nothing fits in fast memory, every candidate runs on CPU or spills, and the first reply already takes a
   // minute on the smallest model: recommend the lightest instead of the best.
-  // A chatOnly model (catalog: measured to get DSH's own work wrong, Qwen3.5 2B on 2026-12-13) is picked only when
-  // nothing else can run: a model that runs tightly but can do the work beats one that runs well and cannot.
+  // A chatOnly model (catalog: measured to get DSH's own work wrong, Qwen3.5 2B on 2026-12-13; MiniCPM5 2B more
+  // often than Qwen3.5 4B, 2026-12-24) is picked only when nothing else can run: a model that runs tightly but can do
+  // the work beats one that runs well and cannot.
   const pickAmong = (usable, uncensored, chatOnly) => {
     for (const lv of ['smooth', 'ok', 'slow']) {
       const pool = rows.filter(r => r.fit.level === lv && Boolean(r.uncensored) === uncensored && Boolean(r.chatOnly) === chatOnly && !r.unavailable && usable(r))

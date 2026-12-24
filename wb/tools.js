@@ -103,7 +103,7 @@ export const TOOLS = [
   },
   {
     name: 'local_model_settings',
-    description: '改本地模型的设置。show_uncensored：是否列出社区做的去拒答版（可能生成不当内容，用户明确要求才打开）；idle_minutes：多少分钟没用就让出内存（0 表示不让，可选 0、10、15、30、60、120）；thinking：是否开深度思考（更慢）；share_bench：是否匿名分享测速结果，默认关。改 thinking 或 idle_minutes 后要重新启动模型才生效。',
+    description: '改本地模型的设置。show_uncensored：是否列出社区做的去拒答版（可能生成不当内容，用户明确要求才打开）；idle_minutes：多少分钟没用就让出内存（0 表示不让，可选 0、10、15、30、60、120）；thinking：是否开深度思考（更慢；面壁模型一直开着，不受它影响）；share_bench：是否匿名分享测速结果，默认关。改 thinking 或 idle_minutes 后要重新启动模型才生效。',
     inputSchema: {
       type: 'object',
       properties: {

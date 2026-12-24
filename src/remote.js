@@ -60,6 +60,7 @@ export function validModel(m) {
   if (!isPosInt(m.residentBytes) || m.residentBytes !== resident) return false
   if (!(m.kvBytesPerToken > 0) || (m.fixedStateBytes !== undefined && !(m.fixedStateBytes >= 0))) return false
   if (m.minRuntimeBuild !== undefined && !(Number.isInteger(m.minRuntimeBuild) && m.minRuntimeBuild >= 0)) return false
+  if (m.minP !== undefined && !(m.minP >= 0 && m.minP < 1)) return false
   return true
 }
 

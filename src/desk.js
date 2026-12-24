@@ -342,7 +342,7 @@ export class Desk {
       const makeDefault = opts.makeDefault ?? settings.makeDefault
       const gpuLayers = hw.gpu.kind !== 'apple' && !hasCard(hw) ? 'none' : fit.level === 'slow' || fit.split ? 'auto' : 'all'
       // The port in settings is a preference: when another program holds it, the server takes the next free one.
-      const args = layers => port => serverArgs({ modelPath: this.lib.fileDest(m, m.files[0]), alias: m.id, port, context: fit.context, gpuLayers: layers, thinking: settings.thinking, apiKey: settings.apiKey, idleMinutes: settings.idleMinutes, cacheMiB: promptCacheMiB(fit, hw) })
+      const args = layers => port => serverArgs({ modelPath: this.lib.fileDest(m, m.files[0]), alias: m.id, port, context: fit.context, gpuLayers: layers, thinking: settings.thinking || Boolean(m.thinks), apiKey: settings.apiKey, idleMinutes: settings.idleMinutes, cacheMiB: promptCacheMiB(fit, hw), minP: m.minP })
       // Our route stays in DSH while the model loads (after a DSH restart, or when switching models): a message sent
       // meanwhile fails on this computer instead of silently going to a cloud model.
       cancelMeasure(this) // a speed run on the model being replaced gives the server back first

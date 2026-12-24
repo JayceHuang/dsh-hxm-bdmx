@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "notes": "residentBytes is what must sit in (GPU) memory. Files that llama.cpp only reads on demand (Qwen4 per_layer_token_embd shard) count toward disk, not memory. kvBytesPerToken is f16 KV cache per token of context; fixedStateBytes is recurrent state that does not grow with context. revision pins the ModelScope commit the hashes were taken from; altSha256 lists older uploads we accept when importing local files (the 2026-12-04 Qwen4 Q4 upload is the one we benchmarked). source 'hf' means the files are not on ModelScope: download from hf-mirror, then Hugging Face, both pinned to revision. uncensored models are community abliterated builds, hidden unless the user turns them on. grade is a plain-language label for the quantization level, shown next to the name. families names each model family (name, maker, a one-line description) and its vendor, which picks the logo; a model's family is its `family` field. chatOnly marks a model measured to be unreliable at DSH's own work (writing files, multi-step tasks): it is listed, but recommended only when no other model can run on the computer.",
+  "notes": "residentBytes is what must sit in (GPU) memory. Files that llama.cpp only reads on demand (Qwen4 per_layer_token_embd shard) count toward disk, not memory. kvBytesPerToken is f16 KV cache per token of context; fixedStateBytes is recurrent state that does not grow with context. revision pins the ModelScope commit the hashes were taken from; altSha256 lists older uploads we accept when importing local files (the 2026-12-04 Qwen4 Q4 upload is the one we benchmarked). source 'hf' means the files are not on ModelScope: download from hf-mirror, then Hugging Face, both pinned to revision. uncensored models are community abliterated builds, hidden unless the user turns them on. grade is a plain-language label for the quantization level, shown next to the name. families names each model family (name, maker, a one-line description) and its vendor, which picks the logo; a model's family is its `family` field. chatOnly marks a model measured to be unreliable at DSH's own work (writing files, multi-step tasks): it is listed, but recommended only when no other model can run on the computer. thinks: the model always thinks before it answers, whatever the setting says, because without it it was measured to lose the user's files. minP: what its maker advises instead of the engine's 0.05.",
   "families": {
     "qwen4": {
       "name": "千问 4",
@@ -19,6 +19,12 @@
       "vendor": "qwen",
       "maker": "阿里通义",
       "blurb": "小模型，内存小的电脑也能用，适合写作和问答。"
+    },
+    "minicpm5": {
+      "name": "面壁 MiniCPM5",
+      "vendor": "openbmb",
+      "maker": "面壁智能",
+      "blurb": "国产小模型，体积小，写文件、改代码这类活也能干。"
     }
   },
   "models": [
@@ -142,13 +148,39 @@
       "minRuntimeBuild": 0
     },
     {
+      "id": "minicpm5-15b-q4",
+      "sparse": true,
+      "name": "面壁 MiniCPM5 · 15B",
+      "family": "minicpm5",
+      "quant": "Q4_K_M",
+      "rank": 18,
+      "tagline": "写文件、算表格、改代码、整理文件夹都稳，写得比千问 9B 快。每次先想一想再答，简单问题会多等几秒。24G 内存用着正好，16G 也能跑。",
+      "tested": true,
+      "repo": "OpenBMB/MiniCPM5-15B-A2.5B-GGUF",
+      "revision": "cb5fd34b5803bb77d23c77276f55d04418d439e9",
+      "files": [
+        {
+          "path": "MiniCPM5-15B-A2.5B-Q4_K_M.gguf",
+          "size": 9115883936,
+          "sha256": "658e7b698a9ad0a7bd061b9a676a48c5c6acc0cf8bb98e327d6b3c8b306cf523"
+        }
+      ],
+      "residentBytes": 9115883936,
+      "kvBytesPerToken": 28672,
+      "fixedStateBytes": 0,
+      "contextMax": 131072,
+      "minRuntimeBuild": 12973,
+      "thinks": true,
+      "minP": 0
+    },
+    {
       "id": "qwen3.5-9b-q4",
       "name": "千问 3.5 · 9B",
       "family": "qwen3.5",
       "quant": "Q4_K_M",
       "rank": 20,
       "tagline": "16G 内存的甜点。写文案、整理资料、简单的问答和改文件都够用。",
-      "tested": false,
+      "tested": true,
       "repo": "unsloth/Qwen3.5-9B-GGUF",
       "revision": "ae90f0d1c1be2b9250b0ef68265615f6fe3c777b",
       "files": [
@@ -171,7 +203,7 @@
       "quant": "Q4_K_M",
       "rank": 10,
       "tagline": "8G 内存也能用。日常问答、改写一段话没问题，多步骤的复杂任务容易出错。",
-      "tested": false,
+      "tested": true,
       "repo": "unsloth/Qwen3.5-4B-GGUF",
       "revision": "167b4afc359863325cb4164418c715421b4e9118",
       "files": [
@@ -186,6 +218,32 @@
       "fixedStateBytes": 52690944,
       "contextMax": 131072,
       "minRuntimeBuild": 0
+    },
+    {
+      "id": "minicpm5-2b-q4",
+      "name": "面壁 MiniCPM5 · 2B",
+      "family": "minicpm5",
+      "quant": "Q4_K_M",
+      "rank": 8,
+      "tagline": "能干活的模型里最小的，下载只要 1.5G，8G 内存就能流畅跑。写短文、找信息、改小段代码多数能做对，做网页不行。每次先想一想再答。",
+      "tested": true,
+      "repo": "OpenBMB/MiniCPM5-2B-GGUF",
+      "revision": "7b592407d80c86fd561a9a02411a504b6bd96b88",
+      "files": [
+        {
+          "path": "MiniCPM5-2B-Q4_K_M.gguf",
+          "size": 1561318368,
+          "sha256": "ec2d5801640099e97d8d7e8003ad4d81f336e757811f03a26173dddf386602fd"
+        }
+      ],
+      "residentBytes": 1561318368,
+      "kvBytesPerToken": 43008,
+      "fixedStateBytes": 0,
+      "contextMax": 131072,
+      "minRuntimeBuild": 12973,
+      "chatOnly": true,
+      "thinks": true,
+      "minP": 0
     },
     {
       "id": "qwen3.5-2b-q4",

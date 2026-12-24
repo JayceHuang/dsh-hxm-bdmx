@@ -195,6 +195,26 @@ test('a finished file waiting in the client\'s folder is not refused for lack of
   })
 })
 
+test('a model that must think is started thinking, whatever the setting says', async () => {
+  await withDesk(async (make) => {
+    const desk = make()
+    desk.lib.installed = async () => true
+    desk.lib.verify = async () => {}
+    let args = null
+    desk.server.start = async (o) => { args ??= o.args(18080); throw new Error('far enough') }
+    const small = desk.lib.catalog.find(m => m.id === 'qwen3.5-2b-q4')
+    const startArgs = async (m) => {
+      args = null
+      await assert.rejects(desk.runStart(m, {}, { message: '' }, new AbortController().signal), /far enough/)
+      return args.join(' ')
+    }
+    assert.match(await startArgs(small), /--reasoning off/, 'thinking is off unless the user turns it on')
+    const must = await startArgs({ ...small, thinks: true, minP: 0 })
+    assert.ok(!must.includes('--reasoning') && must.includes('--min-p 0'), must)
+    assert.ok(desk.lib.catalog.find(m => m.id === 'minicpm5-15b-q4').thinks)
+  })
+})
+
 test('two downloads at once keep separate records', async () => {
   await withDesk(async (make) => {
     const desk = make()

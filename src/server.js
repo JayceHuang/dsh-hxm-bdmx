@@ -78,8 +78,9 @@ export async function health(port) {
  * Command-line arguments for llama-server.
  * gpuLayers: 'all' offloads every layer (model fits in GPU memory), 'auto' lets llama.cpp split between GPU and RAM,
  * 'none' runs on the CPU.
+ * minP: for a model whose maker advises another value than the engine's 0.05 (the rest is in the model file).
  */
-export function serverArgs({ modelPath, alias, port, context, gpuLayers, thinking, apiKey, idleMinutes, cacheMiB }) {
+export function serverArgs({ modelPath, alias, port, context, gpuLayers, thinking, apiKey, idleMinutes, cacheMiB, minP }) {
   const args = [
     '--host', '127.0.0.1', '--port', String(port),
     // llama-server answers any web page (CORS *): a key keeps pages in the browser from using the model.
@@ -94,6 +95,7 @@ export function serverArgs({ modelPath, alias, port, context, gpuLayers, thinkin
   if (gpuLayers === 'none') args.push('-ngl', '0')
   // b12973 warns that enable_thinking through --chat-template-kwargs is deprecated; --reasoning is its replacement.
   if (!thinking) args.push('--reasoning', 'off')
+  if (Number.isFinite(minP)) args.push('--min-p', String(minP))
   args.push(...idleArgs(idleMinutes))
   // Memory for earlier conversations (memory.js promptCacheMiB); unset keeps llama-server's 8 GiB default.
   if (Number.isInteger(cacheMiB) && cacheMiB >= 0) args.push('--cache-ram', String(cacheMiB))

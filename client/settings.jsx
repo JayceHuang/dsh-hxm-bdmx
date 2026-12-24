@@ -30,7 +30,7 @@ export function Settings({ state, reload, onClose }) {
       <label className="lm-row lm-wrap">
         <span className="lm-label">思考模式</span>
         <input type="checkbox" checked={state.settings.thinking} onChange={e => save({ thinking: e.target.checked })} />
-        <span className="lm-small lm-muted">打开后模型会先想一想再回答，复杂问题更靠谱，但每次要多等一会儿。</span>
+        <span className="lm-small lm-muted">打开后模型会先想一想再回答，复杂问题更靠谱，但每次要多等一会儿。两个面壁模型不受这个开关影响，一直开着：关着时它们整理文件会出错。</span>
       </label>
       <label className="lm-row lm-wrap">
         <span className="lm-label">对话长度</span>
