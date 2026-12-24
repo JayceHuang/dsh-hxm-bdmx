@@ -364,7 +364,7 @@ export class Desk {
         if (signal.aborted) throw new Error('已取消')
         job.message = `正在接入 ${this.link.host}`
         job.linking = true
-        const linked = await this.link.register({ port: info.port, modelId: m.id, name: m.name, context: fit.context }, { makeDefault, apiKey: settings.apiKey })
+        const linked = await this.link.register({ port: info.port, modelId: m.id, name: m.name, context: fit.context }, { makeDefault, apiKey: settings.apiKey, signal })
         // Saved before anything can throw: the rollback below gives the default back from this record, and without
         // it a start cancelled right here would leave DSH with no default model at all.
         // previousDefault is null when the default already was us (restart, model switch): keep the saved one.
@@ -474,9 +474,9 @@ export class Desk {
     cancelMeasure(this)
     cancelSharing(this)
     this.jobs.stopAll()
-    // Settings first, while they still accept writes: when the plugin is disabled or removed in a running DSH this
-    // hands the default back. When DSH itself exits, its settings are already read-only here ("inactive context"),
-    // so the default keeps pointing at us and resume() takes it over on the next start.
+    // Settings first, while they still accept writes. DSH refuses them here when it unloads the plugin while it goes on
+    // running (handBackLater in host.js does it afterwards) and when it exits itself ("inactive context"): then the
+    // default keeps pointing at us and resume() takes it over on the next start.
     await Promise.race([this.releaseLink(), new Promise(r => setTimeout(r, 2000))])
     await this.server.stop()
     // Queue behind a start that may be mid-registration, so our release runs after its rollback.

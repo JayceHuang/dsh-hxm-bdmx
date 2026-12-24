@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { createHash } from 'node:crypto'
 import { mkdtemp, readFile, rm, utimes, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
@@ -7,7 +8,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { ensureBlob } from '../src/download.js'
 import { Library } from '../src/library.js'
-import { dshLink, registerModel, unregisterModel, PROVIDER } from '../src/link.js'
+import { dshLink, registerModel, unregisterModel, whenUnlocked, PROVIDER } from '../src/link.js'
 import { layout, rename } from '../src/paths.js'
 import { ModelServer } from '../src/server.js'
 import { Store } from '../src/store.js'
@@ -105,6 +106,142 @@ test('with no default before, stopping leaves no default pointing at us', async 
   const r = await registerModel(ctx, route, { makeDefault: true })
   await unregisterModel(ctx, r.previousDefault)
   assert.deepEqual(docs['agent-default-model'], {})
+})
+
+/**
+ * As much of DSH as matters for loading and unloading a plugin while it runs: reloads one after the other, a settings
+ * write refused when it comes from inside one (however much later), and `lock` for another plugin being installed.
+ */
+function runningDsh(before) {
+  const { docs, ctx: root } = fakeCtx(before)
+  const mark = new AsyncLocalStorage(), listeners = {}
+  let queue = Promise.resolve()
+  const hmr = {
+    executing: mark,
+    runExclusive(op) {
+      if (mark.getStore()) return Promise.reject(new Error('HMR transactions cannot be nested'))
+      const task = queue.then(() => mark.run(true, op))
+      queue = task.catch(() => {})
+      return task
+    },
+  }
+  const dsh = { docs, hmr, lock: 0, emit: (name, event) => listeners[name]?.forEach(fn => fn(event)), provider: () => docs['agent-default-model'].provider }
+  const settings = root.get('settings'), write = settings.mutate
+  settings.mutate = (...args) => hmr.runExclusive(async () => {
+    if (dsh.lock-- > 0) throw new Error('atomic-write: timed out waiting for the writer lock at /x/package.json.lock')
+    return write(...args)
+  })
+  const get = name => (name === 'hmr' ? hmr : root.get(name))
+  dsh.root = { get }
+  /** Loads the plugin inside a reload, as DSH does; resolves to what unloads it, inside a reload too. */
+  dsh.load = async (plugin, ctx = { [Symbol.for('cordis.root')]: dsh.root }) => {
+    let dispose
+    Object.assign(ctx, { get, webServer: { register: () => () => {} }, on: (name, fn) => { (listeners[name] ??= []).push(fn) }, effect: (fn) => { dispose = fn() } })
+    await hmr.runExclusive(async () => plugin.apply(ctx))
+    return () => hmr.runExclusive(() => dispose())
+  }
+  return dsh
+}
+
+test('updated, switched off or removed in a running DSH, the plugin still writes its settings, outside the reload', async (t) => {
+  const { default: plugin, outsideReload } = await import('../src/host.js')
+  const dir = await mkdtemp(join(tmpdir(), 'lm-reload-')), home = process.env.LOCAL_MODEL_HOME, real = globalThis.setTimeout
+  t.after(async () => {
+    globalThis.setTimeout = real
+    if (home === undefined) delete process.env.LOCAL_MODEL_HOME; else process.env.LOCAL_MODEL_HOME = home
+    delete globalThis[Symbol.for('dsh-hxm-bdmx.running')]
+    await rm(dir, { recursive: true, force: true })
+  })
+  process.env.LOCAL_MODEL_HOME = dir
+  globalThis.setTimeout = (fn, ms, ...args) => real(fn, ms / 50, ...args) // 3 s, 10 s and 120 s: 60 ms, 200 ms and 2.4 s
+  const passed = ms => new Promise((resolve) => { real(resolve, ms) })
+  const before = { provider: 'deepseek-account', model: 'deepseek-flash' }
+  const dsh = runningDsh(before)
+  const serve = async () => { await registerModel(dsh.root, route, { makeDefault: true }); assert.equal(dsh.provider(), PROVIDER) }
+  const saved = () => writeFile(join(dir, 'state.json'), JSON.stringify({ checkUpdates: false, shareBench: false, onlineCatalog: false, previousDefault: before }))
+  /** A plugin that was loaded a while ago and has a model running. */
+  const inUse = async (ctx) => { await saved(); const unload = await dsh.load(plugin, ctx); await passed(120); await serve(); return unload }
+
+  // Loaded inside a reload, resume() can write all the same: here it clears away a route no model stands behind.
+  await saved()
+  await serve()
+  await dsh.load(plugin)
+  await passed(150)
+  assert.deepEqual(dsh.docs['agent-default-model'], before)
+
+  // Switched off or removed: not at once, but DSH gets its default model back and our route is gone. Another plugin is
+  // being installed just then, so the first tries find the settings locked.
+  let unload = await inUse()
+  await unload()
+  assert.equal(dsh.provider(), PROVIDER, 'a new version could still take over')
+  dsh.lock = 2
+  await passed(450)
+  assert.ok(dsh.lock < 0, 'it did run into the lock')
+  assert.deepEqual(dsh.docs['agent-default-model'], before)
+  assert.equal(dsh.docs['llm-pi-ai'].providers[PROVIDER], undefined)
+  assert.equal(JSON.parse(await readFile(join(dir, 'state.json'), 'utf8')).previousDefault, null)
+
+  // DSH 0.2 has the root context as a plain property.
+  unload = await inUse({ root: dsh.root })
+  await unload()
+  await passed(350)
+  assert.deepEqual(dsh.docs['agent-default-model'], before)
+
+  // Neither: an error is all there is, and it must not get out, or it ends DSH (and fails this test).
+  unload = await inUse({})
+  await unload()
+  await passed(350)
+  assert.equal(dsh.provider(), PROVIDER)
+
+  // DSH's own update button: the route waits for the new version, however slowly it arrives.
+  unload = await inUse()
+  dsh.emit('plugin-manager/update-state', { requestId: 'r', step: 'removing' })
+  await unload()
+  await passed(350)
+  assert.equal(dsh.provider(), PROVIDER)
+  assert.equal(outsideReload({ get: () => { throw new Error('inactive context') } }, () => 7), 7, 'a DSH without the mark')
+})
+
+test('a new copy of the plugin takes the route over from the old one, also when it is still being loaded', async () => {
+  const { handBackLater } = await import('../src/host.js')
+  const RUNNING = Symbol.for('dsh-hxm-bdmx.running')
+  const dsh = runningDsh({ provider: 'deepseek-account', model: 'deepseek-flash' })
+  await registerModel(dsh.root, route, { makeDefault: true })
+  const ctx = { get: dsh.root.get, [Symbol.for('cordis.root')]: dsh.root }
+  const desk = { store: { read: async () => ({ previousDefault: null }), update: async () => {} } }
+  const passed = ms => new Promise((resolve) => { setTimeout(resolve, ms) })
+  globalThis[RUNNING] = desk
+  // Outside a reload DSH is closing: nothing is planned at all.
+  handBackLater(ctx, desk, { wait: 1 })
+  await passed(20)
+  assert.equal(dsh.provider(), PROVIDER)
+  await dsh.hmr.runExclusive(async () => handBackLater(ctx, desk, { wait: 10 }))
+  // The reload that brings the new copy has begun when the wait ends, and is not done yet.
+  await dsh.hmr.runExclusive(async () => { await passed(40); globalThis[RUNNING] = {} })
+  await passed(20)
+  assert.equal(dsh.provider(), PROVIDER)
+  delete globalThis[RUNNING]
+})
+
+test('a settings write waits while another plugin is being installed, and no longer than it should', async (t) => {
+  const running = setInterval(() => {}, 1000) // the pauses do not keep a process alive, on purpose; here nothing else does
+  t.after(() => clearInterval(running))
+  const locked = () => new Error('atomic-write: timed out waiting for the writer lock at /x/package.json.lock')
+  let n = 0
+  assert.equal(await whenUnlocked(async () => { if (++n < 4) throw locked(); return 'written' }, { pause: 1 }), 'written')
+  assert.equal(n, 4)
+  // Any other error is final, and so is a lock nobody lets go of.
+  n = 0
+  await assert.rejects(whenUnlocked(async () => { n++; throw new Error('HMR transactions cannot be nested') }, { pause: 1 }), /nested/)
+  assert.equal(n, 1)
+  n = 0
+  await assert.rejects(whenUnlocked(async () => { n++; throw locked() }, { pause: 1, tries: 5 }), /writer lock/)
+  assert.equal(n, 5)
+  // The start was cancelled meanwhile: no further try.
+  n = 0
+  const cancel = new AbortController()
+  await assert.rejects(whenUnlocked(async () => { n++; cancel.abort(); throw locked() }, { pause: 1, signal: cancel.signal }), /writer lock/)
+  assert.equal(n, 1)
 })
 
 test('the DSH link states the real window only where DSH took our rule, and takes the rule back on stop', async () => {

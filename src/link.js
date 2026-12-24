@@ -82,6 +82,20 @@ function describe(settings, ns) {
 }
 
 /**
+ * Does `write` again for as long as DSH keeps its settings locked: the whole time another plugin is being installed,
+ * updated or removed. A write gives up after 2 seconds then ("timed out waiting for the writer lock", 0.2.2 and 0.3).
+ */
+export async function whenUnlocked(write, { signal, tries = 30, pause = 2000 } = {}) {
+  for (;;) {
+    try { return await write() } catch (err) {
+      if (--tries <= 0 || !/writer lock/.test(err?.message)) throw err
+      await new Promise((resolve) => { setTimeout(resolve, pause).unref() }) // must not keep a closing DSH alive
+      if (signal?.aborted) throw err
+    }
+  }
+}
+
+/**
  * Write the route; optionally make it the default model for new conversations.
  * @returns {Promise<{registered:boolean, isDefault:boolean, previousDefault?:any, defaultError?:string}>}
  */
@@ -163,7 +177,7 @@ export function dshLink(ctx) {
   return {
     host: 'DSH',
     status: () => linkStatus(ctx),
-    register: (info, opts) => registerModel(ctx, providerRoute({ ...info, real: compaction.use(info.modelId, info.context) }), opts),
+    register: (info, opts) => whenUnlocked(() => registerModel(ctx, providerRoute({ ...info, real: compaction.use(info.modelId, info.context) }), opts), { signal: opts.signal }),
     unregister: previousDefault => {
       compaction.drop()
       return unregisterModel(ctx, previousDefault)

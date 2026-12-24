@@ -1,7 +1,7 @@
 // dsh-hxm-bdmx host half: registers /local-model/* routes on the DSH web server and owns the model server.
 import { Desk } from './desk.js'
 import { json } from './http.js'
-import { ensureKey } from './link.js'
+import { ensureKey, unregisterModel, whenUnlocked } from './link.js'
 import { route } from './routes.js'
 
 export const name = 'dsh-hxm-bdmx'
@@ -38,11 +38,50 @@ export function rejectionMessage(status) {
   return 'DeepSeek Harness 还没准备好，过几秒点一次重试'
 }
 
+/**
+ * DSH updates, switches off and removes plugins inside a "reload transaction", and refuses every settings write that
+ * comes from inside one ("HMR transactions cannot be nested"; the same code from 0.2.2-rc.5 to 0.4.0-alpha.1). Node
+ * carries that mark into each timer and promise started there, however much later it runs. Seen 2026-12-25: after an
+ * update the running model never came back, and after switching off or removing the plugin DSH's default model stayed
+ * on a server that was gone. The mark is no public interface: on a DSH without it, fn runs as it would anyway.
+ */
+const reloadMark = (ctx) => {
+  try { return ctx.get('hmr')?.executing } catch { return undefined }
+}
+export function outsideReload(ctx, fn) {
+  const mark = reloadMark(ctx)
+  return typeof mark?.exit === 'function' ? mark.exit(fn) : fn()
+}
+
+/** The copy of this plugin that runs in this DSH process: an update puts the new version here. */
+const RUNNING = Symbol.for('dsh-hxm-bdmx.running')
+/**
+ * Unloaded while DSH goes on running: give DSH its default model back, unless a new copy of this plugin comes and takes
+ * the route over (switched on again, or an update). An update can take a while on a slow connection, and until it is
+ * done no message should go to a cloud model instead: then wait much longer, only for the case that it failed.
+ * When DSH itself closes there is no reload, and the route stays for the next start.
+ */
+export function handBackLater(ctx, desk, { updating = false, wait = updating ? 120_000 : 10_000 } = {}) {
+  if (!reloadMark(ctx)?.getStore?.()) return
+  // Our own context is dead by then. DSH 0.3 keeps the root one under a symbol, 0.2 as a plain property.
+  const root = ctx[Symbol.for('cordis.root')] || ctx.root
+  const handBack = async () => {
+    const { previousDefault } = await desk.store.read()
+    await root.get('hmr')?.runExclusive?.(async () => {}) // a reload under way may be the one that brings the new copy
+    if (globalThis[RUNNING] === desk && await unregisterModel(root, previousDefault)) await desk.store.update({ previousDefault: null })
+  }
+  // Nobody is left to catch an error, and an uncaught one ends DSH (seen on 0.2.2): then the default just stays.
+  outsideReload(ctx, () => setTimeout(() => { whenUnlocked(handBack).catch(() => {}) }, wait).unref())
+}
+
 export default {
   inject: ['webServer', 'connection'],
   apply(ctx) {
     ensureKey()
     const desk = new Desk(ctx, { events: true })
+    // DSH's own update button tells what it is doing: "removing" is the step that unloads us. Ours is desk.updating.
+    let step = ''
+    ctx.on?.('plugin-manager/update-state', (progress) => { step = progress?.step })
     ctx.effect(() => {
       const off = ctx.webServer.register({
         kind: 'prefix',
@@ -62,12 +101,15 @@ export default {
           }
         },
       })
+      globalThis[RUNNING] = desk
       // Settings and the model services finish loading after us; resume once the composition has settled.
-      const timer = setTimeout(() => { desk.resume().catch(() => {}) }, 3000)
+      const timer = setTimeout(() => outsideReload(ctx, () => { desk.resume().catch(() => {}) }), 3000)
       return () => {
         clearTimeout(timer)
         off?.()
-        return desk.shutdown()
+        const closed = desk.shutdown() // first: whatever happens below, no model server is left behind
+        try { handBackLater(ctx, desk, { updating: Boolean(desk.updating) || step === 'removing' }) } catch {}
+        return closed
       }
     }, 'dsh-hxm-bdmx: /local-model routes and model server')
   },
