@@ -7,6 +7,7 @@ import { createPublicKey, verify } from 'node:crypto'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import { rename } from './paths.js'
+import { isShare } from './quark.js'
 
 export const CATALOG_URLS = ['https://bdmx.ai/local-model/catalog.json']
 /** Ed25519 public key (raw 32 bytes, base64). The private half never leaves the publisher's machine. */
@@ -42,6 +43,7 @@ export function validModel(m) {
   if (!isStr(m.name, 60) || !isStr(m.tagline, 240) || !(m.rank > 0)) return false
   if (!validRepo(m.repo) || !/^[0-9a-f]{40}$/.test(m.revision || '')) return false
   if (m.source !== undefined && m.source !== 'hf' && m.source !== 'modelscope') return false
+  if (m.quark && !isShare(m.quark)) return false
   if (!Array.isArray(m.files) || m.files.length < 1 || m.files.length > 8) return false
   const names = new Set()
   for (const f of m.files) {
@@ -81,7 +83,8 @@ export function readPayload(p) {
 
 /**
  * Bundled catalog + online list. For a model the plugin already ships, the list may only change how it is presented
- * (wording, order, the "tested" mark): its files and hashes stay the ones this plugin version was released with.
+ * (wording, order, the "tested" mark) and its Quark share, which can be taken down any day ('' for none): its files
+ * and hashes stay the ones this plugin version was released with.
  */
 export function mergeCatalog(bundled, remoteModels = []) {
   const out = bundled.map(m => ({ ...m }))
@@ -93,6 +96,7 @@ export function mergeCatalog(bundled, remoteModels = []) {
       if (r.rank > 0) mine.rank = r.rank
       if (typeof r.tested === 'boolean') mine.tested = r.tested
       if (isStr(r.grade, 20)) mine.grade = r.grade
+      if (r.quark === '' || isShare(r.quark)) mine.quark = r.quark
     } else if (validModel(r)) {
       const added = { ...r, online: true }
       out.push(added)

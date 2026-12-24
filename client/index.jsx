@@ -28,7 +28,8 @@ function useDeskState() {
       setError(err.message)
     }
   }, [])
-  const busy = Boolean(state?.jobs?.some(isRunning))
+  // A download that waits for the user's Quark client may take hours: nothing else has to stand still for it.
+  const busy = Boolean(state?.jobs?.some(j => isRunning(j) && !j.waiting))
   React.useEffect(() => { reload() }, [reload])
   // Each look re-reads every model's files on disk: not while the window is in the background (as resting.jsx), and
   // at once when it comes back, so nothing shown is stale.
@@ -63,7 +64,7 @@ function UncensoredIntro({ reload }) {
     <Card title="去拒答版是什么">
       <p className="lm-muted">它们是社区作者在千问官方模型上修改出来的版本，去掉了「拒绝回答」的限制，俗称越狱版。大小和对应的官方版差不多。</p>
       <Callout tone="warn" title="用之前要知道">
-        可能生成不当内容，用在什么场合请自己把关。它们只能从海外的 Hugging Face 下载，大的要下 30G 左右，国内网络可能很慢，也可能下不动。
+        可能生成不当内容，用在什么场合请自己把关。大的要下 30G 左右，从海外的 Hugging Face 下，国内网络可能很慢。下不动的话，有夸克会员的可以改从夸克网盘下。
       </Callout>
       <div className="lm-row">
         <Button kind="primary" onClick={() => attempt(() => post('settings', { showUncensored: true })).then(reload)}>我了解了，显示去拒答版</Button>

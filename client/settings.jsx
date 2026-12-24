@@ -67,7 +67,7 @@ export function Settings({ state, reload, onClose }) {
           <span className="lm-label">下载源</span>
           <textarea className="lm-grow lm-sources" rows={2} placeholder="https://你的镜像地址（一行一个，最多 3 个）" value={sources} onChange={e => setSources(e.target.value)} />
           <Button small disabled={sources.trim() === savedSources} onClick={() => attempt(() => post('settings', { ownSources: sources.split('\n') }), '已保存，下次下载时生效').then(reload)}>保存</Button>
-          <span className="lm-small lm-muted lm-full">去拒答版只在海外的 Hugging Face 上有，国内下载很慢。如果你有自己的镜像或公司代理（和 Hugging Face 同样的地址格式），填在这里，下载时会先试它。每个文件下载后都会核对校验值，地址填错了也不会装上错误的文件。</span>
+          <span className="lm-small lm-muted lm-full">去拒答版选「海外直连」时从 Hugging Face 下载，国内可能很慢。如果你有自己的镜像或公司代理（和 Hugging Face 同样的地址格式），填在这里，下载时会先试它。每个文件下载后都会核对校验值，地址填错了也不会装上错误的文件。</span>
         </div>
       ) : null}
       <label className="lm-row lm-wrap">

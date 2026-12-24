@@ -6,6 +6,7 @@ import { readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { adoptFile, blobPath, ensureBlob, hashFile, isLocked, modelSources, placeBlob } from './download.js'
 import { PLUGIN_DIR, rename } from './paths.js'
+import { fromClient } from './quark.js'
 import { ensureSplitBlob, splitCost } from './split.js'
 import { validModel } from './remote.js'
 
@@ -19,13 +20,16 @@ export function loadFamilies() {
 }
 
 /** Endings of the files an unfinished download keeps beside where the finished one goes. */
-const PARTIAL = ['.part', '.split', '.split.done']
+const PARTIAL = ['.part', '.split', '.split.done', '.copy']
 
 async function statOf(file) {
   try { return await stat(file) } catch { return null }
 }
 
 export class Library {
+  /** How often to look for the file the Quark client downloads (the tests look faster). */
+  lookEveryMs = 3000
+
   constructor(paths, catalog = loadCatalog()) {
     this.paths = paths
     this.catalog = catalog
@@ -115,10 +119,10 @@ export class Library {
     return n
   }
 
-  /** New disk space the download needs. */
-  async roomBytes(m) {
+  /** New disk space the download needs. linked: the Quark client saves its files on the same disk, so they are linked. */
+  async roomBytes(m, linked = false) {
     let n = 0
-    for (const f of m.files) n += (await this.cost(m, f)).disk
+    for (const f of m.files) if (!linked || !this.inShare(m, f)) n += (await this.cost(m, f)).disk
     return n
   }
 
@@ -145,11 +149,13 @@ export class Library {
   async ownFiles(m, waiting = []) {
     const named = Object.values(await this.manifest(m)).map(e => String(e.sha)).filter(sha => /^[0-9a-f]{64}$/.test(sha))
     const found = []
+    // Linked from somewhere else too (the copy in Downloads, another app's folder): deleting ours gives nothing back.
+    const bytes = (st, sha) => (st.nlink > (named.includes(sha) ? 2 : 1) ? 0 : st.blocks * 512)
     for (const sha of new Set([...named, ...m.files.map(f => f.sha256)])) {
       const blob = blobPath(this.paths.blobs, sha)
       for (const end of ['', ...PARTIAL]) {
         const st = await statOf(blob + end)
-        if (st && !isLocked(blob)) found.push({ sha, path: blob + end, bytes: st.blocks * 512 })
+        if (st && !isLocked(blob)) found.push({ sha, path: blob + end, bytes: bytes(st, sha) })
       }
     }
     if (!found.length) return found
@@ -167,22 +173,73 @@ export class Library {
     return (await this.ownFiles(m, waiting)).reduce((n, f) => n + f.bytes, 0)
   }
 
-  async download(m, job, signal, { ownSources = [] } = {}) {
-    job.total = this.missingBytes(m)
-    job.done = job.total - (await this.remainingBytes(m)) // a resumed download starts where it stopped
+  /** Whether the author's Quark share of a build has this file: only what no source in China has is in there. */
+  inShare(m, f) {
+    return this.origin(m, f).split
+  }
+
+  /** What fetching a build from its share puts into the user's own drive. */
+  shareBytes(m) {
+    return m.files.reduce((n, f) => n + (this.inShare(m, f) ? f.size : 0), 0)
+  }
+
+  /** folder: set when the user fetches with the Quark client; answers with where it saves to (clientFolder in quark.js). */
+  async download(m, job, signal, { ownSources = [], folder = null } = {}) {
+    const byClient = f => Boolean(folder) && this.inShare(m, f) && !existsSync(blobPath(this.paths.blobs, f.sha256))
+    const [late, now] = [m.files.filter(byClient), m.files.filter(f => !byClient(f))]
+    job.total = this.missingBytes({ files: now })
+    job.done = job.total - (await this.remainingBytes({ ...m, files: now })) // a resumed download starts where it stopped
     const shas = {}
-    for (const f of m.files) {
+    for (const f of now) {
       const { split, sources } = this.origin(m, f, ownSources)
       const o = {
         blobsDir: this.paths.blobs, sha256: f.sha256, size: f.size, sources, signal,
         onBytes: n => { job.done += n },
         onSource: name => { job.message = name === '核对文件' ? `正在核对 ${basename(f.path)}（大文件需要一两分钟）` : `正在从${name}下载 ${basename(f.path)}` },
+        onStatus: (s) => { job.message = s },
       }
       const blob = await (split ? ensureSplitBlob : ensureBlob)(o)
       await placeBlob(blob, this.fileDest(m, f))
       shas[basename(f.path)] = f.sha256
     }
+    for (const f of late) {
+      await this.takeFromClient(f, job, signal, folder)
+      await placeBlob(blobPath(this.paths.blobs, f.sha256), this.fileDest(m, f))
+      shas[basename(f.path)] = f.sha256
+    }
     await this.writeManifest(m, shas)
+    await this.dropPartials(late)
+  }
+
+  /** Wait for the Quark client to finish a file, check it like any other, and take it over (its own copy stays). */
+  async takeFromClient(f, job, signal, folder) {
+    const name = basename(f.path)
+    const step = arrived => Object.assign(job, { waiting: !arrived, arrived, done: 0, total: arrived ? f.size : 0 })
+    const take = async (file) => {
+      step(true)
+      job.message = `正在核对 ${name}（大文件需要一两分钟）`
+      let ours = null
+      try {
+        ours = await adoptFile(file, {
+          blobsDir: this.paths.blobs, sha256s: [f.sha256], size: f.size, signal,
+          onBytes: n => { job.done += n },
+          onCopy: () => { job.message = '夸克存在另一个硬盘上，正在复制过来' },
+        })
+      } finally {
+        if (!ours) step(false)
+      }
+      return ours
+    }
+    step(false)
+    await fromClient({ folder, name, size: f.size, signal, take, everyMs: this.lookEveryMs, onStatus: (s) => { job.message = s } }).finally(() => { job.waiting = false })
+  }
+
+  /** What unfinished downloads of these files left, once the files came another way. One still running keeps its own. */
+  async dropPartials(files) {
+    for (const f of files) {
+      const blob = blobPath(this.paths.blobs, f.sha256)
+      if (!isLocked(blob)) for (const end of PARTIAL) await rm(blob + end, { force: true })
+    }
   }
 
   /**
@@ -203,11 +260,7 @@ export class Library {
       shas[name] = sha
     }
     await this.writeManifest(m, shas)
-    // A download given up for the import. One still running for another model keeps the file it is writing.
-    for (const f of m.files) {
-      const blob = blobPath(this.paths.blobs, f.sha256)
-      if (!isLocked(blob)) for (const end of PARTIAL) await rm(blob + end, { force: true })
-    }
+    await this.dropPartials(m.files)
   }
 
   /** Re-hash any file whose mtime changed since we verified it. Throws when the content is no longer ours. */

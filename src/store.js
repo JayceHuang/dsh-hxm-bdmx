@@ -20,7 +20,9 @@ export const DEFAULT_STATE = {
   apiKey: null,
   /** Model to bring back up when DSH starts; null when the user stopped it. */
   active: null,
-  /** Downloads that have not finished, by model id ({ [id]: { autoStart, whole } }): picked up again when DSH starts. */
+  /** The folder the user's Quark client saves to; '' for the usual one. */
+  quarkDir: '',
+  /** Downloads that have not finished, by model id ({ [id]: { autoStart, whole, via } }): picked up again when DSH starts. */
   pending: {},
   /** Refresh the model list from the web (a signed file; nothing about this computer is sent). */
   onlineCatalog: true,

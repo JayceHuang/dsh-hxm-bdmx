@@ -27,13 +27,34 @@ export function pieces(size) {
 }
 
 /**
+ * The chunks of a body until it ends or the signal fires. Node 22.11 (its fetch: undici 6.20) never settles a read that
+ * waits for the end of a body when the signal fires, and the cancelled download hung for good (2026-12-23).
+ */
+async function* chunksOf(body, signal) {
+  const reader = body.getReader()
+  let abort
+  const aborted = new Promise((_, reject) => { abort = () => reject(signal.reason); signal.addEventListener('abort', abort) })
+  aborted.catch(() => {})
+  try {
+    for (;;) {
+      const { done, value } = await Promise.race([reader.read(), aborted])
+      if (done) return
+      yield value
+    }
+  } finally {
+    signal.removeEventListener('abort', abort)
+    reader.cancel().catch(() => {})
+  }
+}
+
+/**
  * Fetch one piece into the open file, trying each source in turn, those that have brought something first. A line that
  * ends early goes on from the last byte it brought, on the same source as long as that one brings anything.
  * `have` holds how much of each piece is written; `pace.ms` is what a piece has been taking lately: a line that needs
  * four times that is swapped for a new one, because hf-mirror slows single connections to a crawl (100 KB/s among
  * fifteen at 6 MB/s, 2026-12-23) and the whole download would wait for the last of them.
  */
-async function fetchPiece(fh, [offset, len], { sources, size, signal, onBytes, have, live, pace, waitMs = 1000, slowMs = 15_000 }) {
+async function fetchPiece(fh, [offset, len], { sources, size, signal, onBytes, onWait, have, live, pace, waitMs = 1000, slowMs = 15_000 }) {
   const got = () => have.get(offset) || 0
   let why = null
 
@@ -42,6 +63,7 @@ async function fetchPiece(fh, [offset, len], { sources, size, signal, onBytes, h
     if (signal.aborted) throw new Error('已取消')
     const from = got()
     const drop = new AbortController()
+    const either = AbortSignal.any([signal, drop.signal])
     const stall = () => setTimeout(() => { why = new Error('下载卡住超过 1 分钟'); drop.abort() }, STALL_MS)
     let timer = stall()
     // Counted from the first byte: a mirror that takes long to answer is not a slow line. Looked at again and again,
@@ -49,7 +71,7 @@ async function fetchPiece(fh, [offset, len], { sources, size, signal, onBytes, h
     let begun = 0
     const slow = setInterval(() => { if (begun && pace.ms && Date.now() - begun > Math.max(slowMs, 4 * pace.ms)) drop.abort() }, Math.min(1000, slowMs))
     try {
-      const res = await fetch(source.url, { headers: { range: `bytes=${offset + from}-${offset + len - 1}` }, redirect: 'follow', signal: AbortSignal.any([signal, drop.signal]) })
+      const res = await fetch(source.url, { headers: { range: `bytes=${offset + from}-${offset + len - 1}` }, redirect: 'follow', signal: either })
       // Written only when the answer says it starts where we asked, in a file of our length: one wrong piece spoils
       // the whole file, and that shows only once all of it is here.
       const range = res.status === 206 ? rangeOf(res) : null
@@ -57,7 +79,7 @@ async function fetchPiece(fh, [offset, len], { sources, size, signal, onBytes, h
         await res.body?.cancel()
         throw new Error(res.ok ? '下载源给的不是这个文件，或者不支持分段下载' : `HTTP ${res.status}`)
       }
-      for await (const chunk of res.body) {
+      for await (const chunk of chunksOf(res.body, either)) {
         clearTimeout(timer)
         timer = stall()
         begun ||= Date.now()
@@ -89,8 +111,12 @@ async function fetchPiece(fh, [offset, len], { sources, size, signal, onBytes, h
       if (got() === len) return
     }
     dry = got() > before ? 0 : dry + 1
-    // Hugging Face counts requests over 5 minutes: after "too many", only waiting that long helps.
-    if (dry && dry < DRY_ROUNDS) await sleep(why?.message === 'HTTP 429' ? waitMs * 60 : waitMs * 2 ** (dry - 1), null, { signal })
+    if (!dry || dry === DRY_ROUNDS) continue
+    // Hugging Face counts requests over 5 minutes, hf-mirror's for all of its users together (its share ran out for
+    // two minutes, 2026-12-23): after "too many", only waiting that long helps.
+    const full = why?.message === 'HTTP 429'
+    if (full) onWait?.()
+    await sleep(full ? waitMs * 60 : waitMs * 2 ** (dry - 1), null, { signal })
   }
   throw why || new Error('下载源一直没有给出数据')
 }
@@ -159,7 +185,7 @@ async function hasOurFile(source, sha256, signal) {
 
 /**
  * Make sure blobs/<sha256> exists, downloading it as parallel ranges from the sources.
- * @param {{blobsDir:string, sha256:string, size:number, sources:{name:string,url:string,own?:boolean}[], signal:AbortSignal, onBytes?:(n:number)=>void, onSource?:(name:string)=>void, waitMs?:number, slowMs?:number}} o
+ * @param {{blobsDir:string, sha256:string, size:number, sources:{name:string,url:string,own?:boolean}[], signal:AbortSignal, onBytes?:(n:number)=>void, onSource?:(name:string)=>void, onStatus?:(text:string)=>void, waitMs?:number, slowMs?:number}} o
  */
 export async function ensureSplitBlob(o) {
   const target = blobPath(o.blobsDir, o.sha256)
@@ -186,7 +212,8 @@ export async function ensureSplitBlob(o) {
     }
     const ours = await Promise.all(o.sources.map(s => !s.own || hasOurFile(s, o.sha256, o.signal)))
     const sources = o.sources.filter((s, i) => ours[i])
-    o.onSource?.(`${sources[0]?.name || '下载源'}（多线程）`)
+    const from = () => o.onSource?.(`${sources[0]?.name || '下载源'}（多线程）`)
+    from()
     const have = await readRecord(record, o.size)
     const fh = await open(work, 'r+')
     // Written every few seconds. The data is flushed first: after a power cut the record must not speak of bytes that
@@ -201,7 +228,10 @@ export async function ensureSplitBlob(o) {
     }
     try {
       const list = pieces(o.size).filter(([at, len]) => (have.get(at) || 0) < len)
-      await fetchPieces(fh, list, { ...o, sources, have, onBytes: (n) => {
+      let waiting = false
+      const onWait = () => { waiting = true; o.onStatus?.('下载服务器现在请求太多，暂时不给下。会自动接着下，不用重来') }
+      await fetchPieces(fh, list, { ...o, sources, have, onWait, onBytes: (n) => {
+        if (waiting) { waiting = false; from() }
         o.onBytes?.(n)
         if (Date.now() - savedAt > SAVE_MS) save()
       } })

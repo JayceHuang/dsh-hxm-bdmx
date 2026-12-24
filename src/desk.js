@@ -2,9 +2,8 @@
 // Start, stop and delete run one at a time (this.exclusive), so a delete can never pull files out from under a
 // starting server and a stop can never be undone by a start that was still registering.
 import { randomBytes } from 'node:crypto'
-import { existsSync } from 'node:fs'
-import { stat, statfs } from 'node:fs/promises'
-import { basename, dirname, join } from 'node:path'
+import { dirname, join } from 'node:path'
+import { assertRoom, DISK_MARGIN, diskSpace, importBytes, sameDisk } from './disk.js'
 import { parseSources } from './download.js'
 import { noteEvent, noteOverflow, noteStartFailure } from './events.js'
 import { CONTEXTS, fitModel, hasCard, rankCatalog, vramShortage } from './fit.js'
@@ -16,6 +15,7 @@ import { locateModel, scanExisting, searchRoots } from './existing.js'
 import { dshLink } from './link.js'
 import { cancelMeasure, cancelSharing, measure, noteFailure, setSharing } from './measure.js'
 import { dataRoot, layout } from './paths.js'
+import { clientFolder, shareNeeds, typedFolder } from './quark.js'
 import { mergeCatalog, RemoteCatalog } from './remote.js'
 import { installedServer, installRuntime, RUNTIME_BUILD, systemSupport } from './runtime.js'
 import { ModelServer, serverArgs, vcRuntimeError } from './server.js'
@@ -25,8 +25,6 @@ import { checkUpdate } from './update.js'
 
 const busyError = msg => Object.assign(new Error(msg), { status: 409 })
 const badRequest = msg => Object.assign(new Error(msg), { status: 400 })
-/** Free space kept back when deciding whether a download fits. */
-const DISK_MARGIN = 2 * 1024 ** 3
 const sleep = ms => new Promise(r => setTimeout(r, ms))
 
 export class Desk {
@@ -62,41 +60,10 @@ export class Desk {
     return run
   }
 
-  /** The data folder, or the nearest parent that already exists. */
-  existingRoot() {
-    let dir = this.paths.root
-    while (!existsSync(dir) && dirname(dir) !== dir) dir = dirname(dir)
-    return dir
-  }
-
-  /** Bytes an import has to copy: files on the data folder's disk are hard-linked, files on another disk are copied. */
-  async importBytes(m, found) {
-    const here = (await stat(this.existingRoot()).catch(() => null))?.dev
-    let n = 0
-    for (const f of m.files) {
-      const st = await stat(found.files[basename(f.path)]).catch(() => null)
-      if (!st || st.dev !== here) n += f.size
-    }
-    return n
-  }
-
-  /** Refuse work that needs more disk than is free. An unreadable disk (free === null) is not held against the user. */
-  async assertRoom(need, verb) {
-    const free = await this.freeBytes()
-    if (free !== null && need > 0 && need > free - DISK_MARGIN) {
-      throw badRequest(`硬盘空间不够：还要${verb}约 ${(need / 1024 ** 3).toFixed(1)}G，剩余约 ${(free / 1024 ** 3).toFixed(1)}G。腾出空间后再试，或者换一个小一点的模型。`)
-    }
-  }
-
   async freeBytes() {
-    const dir = this.existingRoot()
-    try {
-      const s = await statfs(dir)
-      this.diskTotalBytes = s.blocks * s.bsize
-      return s.bavail * s.bsize
-    } catch {
-      return null
-    }
+    const disk = await diskSpace(this.paths.root)
+    if (disk) this.diskTotalBytes = disk.total
+    return disk && disk.free
   }
 
   /**
@@ -162,7 +129,7 @@ export class Desk {
       const found = installed ? null : locateModel(m, lookup)
       const missingBytes = await this.lib.remainingBytes(m)
       // The same rule the download and import routes apply, so the page never offers what they would refuse.
-      const needBytes = installed ? 0 : found ? await this.importBytes(m, found) : await this.lib.roomBytes(m)
+      const needBytes = installed ? 0 : found ? await importBytes(this.paths.root, m, found) : await this.lib.roomBytes(m, await this.clientLinks(settings, settings.pending?.[m.id]?.via))
       const fitsDisk = freeBytes === null || needBytes === 0 || needBytes <= freeBytes - DISK_MARGIN
       disk.set(m.id, { m, installed, found, missingBytes, fitsDisk })
     }
@@ -172,7 +139,7 @@ export class Desk {
     for (const r of ranked.rows) {
       const { installed, found, missingBytes, fitsDisk } = disk.get(r.id)
       models.push({
-        id: r.id, name: r.name, family: r.family || '', grade: r.grade || '', quant: r.quant, tagline: r.tagline, tested: r.tested, uncensored: Boolean(r.uncensored), overseas: r.source === 'hf', fit: r.fit,
+        id: r.id, name: r.name, family: r.family || '', grade: r.grade || '', quant: r.quant, tagline: r.tagline, tested: r.tested, uncensored: Boolean(r.uncensored), overseas: r.source === 'hf', quark: r.quark || '', quarkNeeds: r.quark ? shareNeeds(this.lib.shareBytes(r)) : '', fit: r.fit,
         files: r.files.map(f => f.path),
         diskBytes: r.files.reduce((a, f) => a + f.size, 0),
         missingBytes,
@@ -186,6 +153,7 @@ export class Desk {
     }
     return {
       hardware: hw, support, models,
+      quarkFolder: settings.showUncensored ? await clientFolder(settings.quarkDir) : null, // only these have shares
       settings: { ...settings, apiKey: undefined, installId: undefined, bench: undefined, failures: undefined, reports: undefined, feedback: undefined }, // the key stays on the host
       catalog: { online: settings.onlineCatalog !== false, issuedAt: settings.onlineCatalog !== false ? this.remote.payload?.issuedAt || null : null },
       links: settings.onlineCatalog !== false ? this.remote.payload?.links || [] : [],
@@ -246,22 +214,30 @@ export class Desk {
     return exe
   }
 
+  /** Whether files the Quark client downloads get linked into our folder, which takes no room, instead of copied. */
+  async clientLinks(settings, via) {
+    return via === 'quark' && sameDisk((await clientFolder(settings.quarkDir)).dir, this.paths.root)
+  }
+
   /**
    * autoStart: start the model as soon as the download finishes, even if the page was closed meanwhile.
    * The download is remembered until it finishes or the user cancels it, so a DSH that was closed (or crashed)
    * half way picks it up again on the next start.
+   * via 'quark': the user fetches the file with the Quark client and this waits for it (quark.js).
    */
-  async downloadModel(id, { autoStart = false } = {}) {
+  async downloadModel(id, { autoStart = false, via = '' } = {}) {
     const m = this.lib.model(id)
     this.assertSupported(m)
     this.assertListed(m)
-    return this.jobs.start({ key: `model:${id}`, kind: 'download', label: `下载 ${m.name}`, target: id, autoStart }, async (job, signal) => {
-      await this.setPending(id, autoStart)
+    if (via !== 'quark') via = ''
+    return this.jobs.start({ key: `model:${id}`, kind: 'download', label: `下载 ${m.name}`, target: id, autoStart, via }, async (job, signal) => {
+      await this.setPending(id, autoStart, via)
       try {
         // Inside the job, so a refusal stays on the page with a retry button (and a resumed download can show it too).
-        await this.assertRoom(await this.lib.roomBytes(m), '下载')
+        const settings = await this.store.read()
+        assertRoom(await this.freeBytes(), await this.lib.roomBytes(m, await this.clientLinks(settings, via)), '下载')
         await this.prepareEngine(job, signal)
-        await this.lib.download(m, job, signal, { ownSources: (await this.store.read()).ownSources })
+        await this.lib.download(m, job, signal, { ownSources: settings.ownSources, folder: via ? async () => clientFolder((await this.store.read()).quarkDir) : null })
         this.staleCatalog() // if the list dropped this model meanwhile, the next read keeps it as an installed one
         noteEvent(this, 'download', m.id)
       } catch (err) {
@@ -276,8 +252,8 @@ export class Desk {
   }
 
   /** Each download has its own entry, added and removed in one queued store step, so two downloads never clash. */
-  setPending(id, autoStart) {
-    return this.store.update(cur => ({ pending: { ...cur.pending, [id]: { autoStart, whole: true } } })) // whole: see dropPatchLeftovers
+  setPending(id, autoStart, via) {
+    return this.store.update(cur => ({ pending: { ...cur.pending, [id]: { autoStart, whole: true, ...(via && { via }) } } })) // whole: see dropPatchLeftovers
   }
 
   clearPending(id) {
@@ -316,7 +292,7 @@ export class Desk {
       locate = async name => found.files[name] || null
     }
     return this.jobs.start({ key: `model:${id}`, kind: 'import', label: `导入 ${m.name}`, target: id, autoStart }, async (job, signal) => {
-      if (found) await this.assertRoom(await this.importBytes(m, found), '复制')
+      if (found) assertRoom(await this.freeBytes(), await importBytes(this.paths.root, m, found), '复制')
       await this.prepareEngine(job, signal)
       await this.lib.import(m, locate, job, signal)
       this.staleCatalog()
@@ -328,12 +304,14 @@ export class Desk {
 
   async deleteModel(id) {
     const m = this.lib.model(id)
+    // One that waits for the Quark client, for hours perhaps, writes nothing meanwhile; what it needs stays (pending).
+    const writing = () => this.jobs.list().some(j => isRunningJob(j) && !j.waiting && (j.kind === 'download' || j.kind === 'import'))
     if (this.jobs.list().some(j => isRunningJob(j) && j.target === id)) throw busyError('这个模型正在下载或启动，先取消或等它完成再删除')
-    if (this.jobs.list().some(j => isRunningJob(j) && (j.kind === 'download' || j.kind === 'import'))) throw busyError('有模型正在下载或导入，它们可能共用文件，等完成后再删除')
+    if (writing()) throw busyError('有模型正在下载或导入，它们可能共用文件，等完成后再删除')
     if (this.server.status().modelId === id) await this.stopModel()
     await this.exclusive(async () => {
       // Checked again now that it is our turn: a download that started while we waited may share these files.
-      if (this.jobs.list().some(j => isRunningJob(j) && (j.kind === 'download' || j.kind === 'import'))) throw busyError('有模型正在下载或导入，它们可能共用文件，等完成后再删除')
+      if (writing()) throw busyError('有模型正在下载或导入，它们可能共用文件，等完成后再删除')
       await this.lib.remove(m, Object.keys((await this.store.read()).pending || {}))
       await this.clearPending(id) // a failed download is otherwise begun again on the next start
     })
@@ -450,6 +428,7 @@ export class Desk {
     if (patch.makeDefault !== undefined) next.makeDefault = Boolean(patch.makeDefault)
     if (patch.showUncensored !== undefined) next.showUncensored = Boolean(patch.showUncensored)
     if (patch.ownSources !== undefined) next.ownSources = parseSources(patch.ownSources)
+    if (patch.quarkDir !== undefined) next.quarkDir = await typedFolder(patch.quarkDir)
     if (patch.checkUpdates !== undefined) next.checkUpdates = Boolean(patch.checkUpdates)
     if (patch.onlineCatalog !== undefined) { next.onlineCatalog = Boolean(patch.onlineCatalog); this.staleCatalog() }
     // Consent is a plain yes or no: anything else ("false", 1, an object) is refused instead of read as a yes.
@@ -485,7 +464,7 @@ export class Desk {
       if (!m) await this.clearPending(id)
       // Downloaded, but DSH closed before the promised start: do that now.
       else if (await this.lib.installed(m)) await (autoStart ? this.startAfterCurrent(id) : this.clearPending(id))
-      else await this.downloadModel(id, { autoStart }).catch(() => {})
+      else await this.downloadModel(id, { autoStart, via: entry?.via }).catch(() => {})
     }
   }
 

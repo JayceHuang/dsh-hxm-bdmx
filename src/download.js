@@ -255,14 +255,17 @@ export function plainNetError(err) {
   return msg
 }
 
-/** Put a verified blob at dest: hard link when possible (no extra disk), else copy. */
-export async function placeBlob(blob, dest) {
+/** Put a verified blob at dest: hard link when possible (no extra disk), else copy, which can take minutes (onCopy). */
+export async function placeBlob(blob, dest, onCopy) {
   await mkdir(dirname(dest), { recursive: true })
   await rm(dest, { force: true })
   try {
     await link(blob, dest)
   } catch {
-    await copyFile(blob, dest)
+    // To another disk. Under its own name only once it is whole: a copy cut short by a crash would pass for the file.
+    onCopy?.()
+    await copyFile(blob, `${dest}.copy`).catch((err) => { throw err.code === 'ENOSPC' ? new Error(plainNetError(err)) : err })
+    await rename(`${dest}.copy`, dest)
   }
 }
 
@@ -271,7 +274,7 @@ export async function placeBlob(blob, dest) {
  * then link (or copy) it into the blob store.
  * @returns {Promise<string|null>} the matching sha256, or null when the file is not one we know
  */
-export async function adoptFile(file, { blobsDir, sha256s, size, signal, onBytes }) {
+export async function adoptFile(file, { blobsDir, sha256s, size, signal, onBytes, onCopy }) {
   // Always hash the user's file: an earlier import hard-linked it into the store, so if another app rewrote it,
   // the cached blob changed with it and must not be trusted just because it exists.
   const accepted = sha256s.map(h => h.toLowerCase())
@@ -279,7 +282,8 @@ export async function adoptFile(file, { blobsDir, sha256s, size, signal, onBytes
   const digest = await hashFile(file, { signal, onBytes })
   if (!accepted.includes(digest)) return null
   await mkdir(blobsDir, { recursive: true })
-  await placeBlob(file, blobPath(blobsDir, digest))
+  await placeBlob(file, blobPath(blobsDir, digest), onCopy)
+  signal?.throwIfAborted() // a copy cannot be cut short: cancelled meanwhile, it ends here
   return digest
 }
 

@@ -205,9 +205,13 @@ test('a source that never brings anything is not asked again for every piece', a
 test('told there were too many requests, it waits that out instead of giving up', async t => {
   const at = []
   const s = await serve(t, file, (n, start, res) => { if (start) return false; at.push(Date.now()); return at.length <= 2 && refuse(429)(n, start, res) })
-  const o = await opts(t, s.url, { waitMs: 5 })
+  const said = []
+  const o = await opts(t, s.url, { waitMs: 5, onStatus: x => said.push(x), onSource: x => said.push(x) })
   assert.deepEqual(await readFile(await ensureSplitBlob(o)), file)
   assert.ok(at[1] - at[0] >= 290 && at[2] - at[1] >= 290, `asked again after ${at[1] - at[0]} and ${at[2] - at[1]} ms`)
+  // The page says why nothing moves, and stops saying so once something does.
+  assert.ok(said.some(x => x.includes('请求太多')))
+  assert.deepEqual(said.slice(-2), ['mirror（多线程）', '核对文件'])
 })
 
 test('a source the user added that has another upload of the file is left out before anything is fetched', async t => {

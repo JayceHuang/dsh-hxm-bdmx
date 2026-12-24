@@ -50,7 +50,7 @@ export async function route(desk, req, res, path, query) {
   const body = await readBody(req)
   switch (path) {
     case 'runtime/install': return json(res, 200, { job: desk.installRuntime() })
-    case 'model/download': return json(res, 200, { job: await desk.downloadModel(body.id, { autoStart: body.autoStart === true }) })
+    case 'model/download': return json(res, 200, { job: await desk.downloadModel(body.id, { autoStart: body.autoStart === true, via: body.via }) })
     case 'model/import': return json(res, 200, { job: await desk.importModel(body.id, body.dir, { autoStart: body.autoStart === true }) })
     case 'model/delete': await desk.deleteModel(body.id); return json(res, 200, { ok: true })
     case 'model/start': {

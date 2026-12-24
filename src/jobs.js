@@ -15,7 +15,7 @@ export class Jobs {
 
   /**
    * Start a job unless one with the same key is already running.
-   * @param {{key:string, kind:string, label:string, target?:string, autoStart?:boolean}} meta
+   * @param {{key:string, kind:string, label:string, target?:string, autoStart?:boolean, via?:string}} meta
    * @param {(job:any, signal:AbortSignal) => Promise<string|void>} run resolves with an optional final message
    */
   start(meta, run) {
@@ -24,7 +24,9 @@ export class Jobs {
     const job = {
       id: randomUUID(), key: meta.key, kind: meta.kind, label: meta.label, target: meta.target || '',
       // autoStart: the model starts by itself when this job is done. linking: the server is up and DSH is being told.
-      autoStart: Boolean(meta.autoStart), linking: false,
+      // via: the way the user picked for a download, so a retry takes the same one. waiting: for the user, not at work.
+      // arrived: the file the user fetches is here and being checked, so the page need not say how to fetch it any more.
+      autoStart: Boolean(meta.autoStart), linking: false, via: meta.via || '', waiting: false, arrived: false,
       status: 'running', message: '准备中', done: 0, total: 0, speed: 0, error: '', startedAt: Date.now(), endedAt: 0,
     }
     const controller = new AbortController()

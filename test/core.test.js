@@ -409,8 +409,8 @@ test('uncensored builds get their own pick, and never take the main one', () => 
     if (r.recommendedUncensored) assert.equal(catalog.find(m => m.id === r.recommendedUncensored).uncensored, true, `${ram}G: the second pick is an uncensored build`)
   }
   assert.equal(rankCatalog(catalog, mac(64)).recommendedUncensored, 'qwen4-35b-a3b-q4-heretic')
-  // On 8 GB only the small 2B build fits (the 2 GB whole-download exception, 2026-12-16).
-  assert.equal(rankCatalog(catalog, mac(8)).recommendedUncensored, 'qwen3.5-2b-unc')
+  // The sizes between 2B and 35B were off the list from 0.1.9 to 0.1.12; computers of 8 to 24 GB had only the 2B then.
+  assert.deepEqual([8, 16, 24].map(ram => rankCatalog(catalog, mac(ram)).recommendedUncensored), ['qwen3.5-4b-unc', 'qwen3.5-9b-unc', 'qwen3.5-9b-unc'])
   assert.equal(rankCatalog(catalog, mac(64), m => m.id !== 'qwen4-35b-a3b-q4-heretic').recommendedUncensored, 'qwen4-35b-a3b-q3-heretic', 'the disk rule applies to it too')
   assert.equal(rankCatalog(catalog.filter(m => !m.uncensored), mac(64)).recommendedUncensored, null)
 })

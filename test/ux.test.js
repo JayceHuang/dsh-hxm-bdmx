@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:net'
-import { tmpdir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { rankCatalog } from '../src/fit.js'
@@ -131,6 +131,67 @@ test('an unfinished download is remembered across a restart, and forgotten when 
     third.closing = true
     await sleep(50)
     assert.deepEqual((await third.store.read()).pending, {})
+  })
+})
+
+test('a download by the Quark client is waited for again after a restart, and the folder can be corrected', async () => {
+  await withDesk(async (make) => {
+    const seen = []
+    const fresh = () => {
+      const desk = make()
+      desk.lib.download = async (m, job, signal, o) => { seen.push([m.id, job.via, o.folder ? (await o.folder()).dir : null]); return hang(m, job, signal) }
+      return desk
+    }
+    // The list has no share for either (taken down since the user began, say): what they chose is still waited for,
+    // because the file may be in the folder already, and nothing is fetched from overseas behind their back.
+    const first = fresh()
+    await first.downloadModel(A, { autoStart: true, via: 'quark' })
+    await first.downloadModel(B, { via: 'direct' })
+    await sleep(50)
+    assert.deepEqual((await first.store.read()).pending, { [A]: { autoStart: true, whole: true, via: 'quark' }, [B]: { autoStart: false, whole: true } })
+    await assert.rejects(first.updateSettings({ quarkDir: join(tmpdir(), 'lm-no-such-folder') }), /没有这个文件夹/)
+    assert.equal((await first.store.read()).quarkDir, '', 'a folder that is not there is not kept')
+    await first.updateSettings({ quarkDir: ` ${tmpdir()} ` })
+    first.closing = true
+    first.jobs.stopAll()
+    await sleep(50)
+    const second = fresh()
+    await second.resumeDownload((await second.store.read()).pending)
+    await sleep(50)
+    assert.deepEqual(seen, [[A, 'quark', join(homedir(), 'Downloads')], [B, '', null], [A, 'quark', tmpdir()], [B, '', null]])
+    second.closing = true
+    second.jobs.stopAll()
+    await sleep(50)
+  })
+})
+
+test('a finished file waiting in the client\'s folder is not refused for lack of room', async () => {
+  await withDesk(async (make) => {
+    const desk = make()
+    const free = 'qwen3.5-4b-unc'
+    desk.freeBytes = async () => 3 * 1024 ** 3 // the 2.5 GB file is on this disk already: only a link is needed
+    desk.lib.download = hang
+    await desk.updateSettings({ onlineCatalog: false, showUncensored: true, quarkDir: desk.paths.root.replace(/[^/\\]+$/, '') })
+    const row = async () => (await desk.state()).models.find(m => m.id === free)
+    const direct = await desk.downloadModel(free, { via: 'direct' })
+    await sleep(50)
+    assert.match(direct.error, /硬盘空间不够/)
+    assert.equal((await row()).fitsDisk, false)
+    const job = await desk.downloadModel(free, { via: 'quark' })
+    await sleep(50)
+    assert.equal(job.status, 'running', job.error)
+    assert.equal((await row()).fitsDisk, true, 'and the page does not say so either')
+    assert.match((await row()).quarkNeeds, /2\.5G/)
+
+    // It may wait for hours. Another model can be deleted meanwhile, but not while files are written.
+    desk.lib.remove = async () => {}
+    await assert.rejects(desk.deleteModel(A), /有模型正在下载或导入/)
+    job.waiting = true
+    await desk.deleteModel(A)
+    await assert.rejects(desk.deleteModel(free), /先取消/)
+    desk.closing = true
+    desk.jobs.stopAll()
+    await sleep(50)
   })
 })
 

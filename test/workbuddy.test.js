@@ -76,3 +76,26 @@ test('setup passes on the memory warning instead of crashing, and starts anyway 
   assert.match(started, /已开始/)
   assert.deepEqual(posts.map(b => b.force), [false, true])
 })
+
+test('an uncensored build comes from Quark only when the user said so: the chat passes on the link', async () => {
+  const posts = []
+  let running
+  const model = { id: 'm', name: '千问', overseas: true, quark: 'https://pan.quark.cn/s/0123456789ab?pwd=ab12', quarkNeeds: '要有 5.0G 的空位', missingBytes: 5 * 1024 ** 3, fit: { context: 65536, level: 'ok' } }
+  const daemon = {
+    get: async () => ({ support: { ok: true }, recommended: 'm', quarkFolder: { dir: 'D:\\Downloads', text: '「下载」文件夹（D:\\Downloads）' }, models: [model] }),
+    post: async (path, body) => { posts.push(body.via); return { job: { target: 'm', message: '准备中', kind: 'download', via: running ?? (body.via === 'quark' ? 'quark' : '') } } },
+  }
+  const told = await callTool(daemon, 'local_model_setup', { from_quark: true })
+  assert.ok(told.includes(`${model.quark} `) && told.includes('选「下载」文件夹（D:\\Downloads）') && told.includes('quark_dir') && told.includes(model.quarkNeeds), told)
+  assert.match(await callTool(daemon, 'local_model_setup', {}), /从海外的 Hugging Face 下载/)
+  // The download from overseas is already running: say so instead of handing out a link nobody waits for.
+  running = ''
+  assert.match(await callTool(daemon, 'local_model_setup', { from_quark: true }), /已经在从海外下载了.*local_model_cancel/)
+  // And the other way round: nothing comes from overseas while it waits for Quark.
+  running = 'quark'
+  assert.match(await callTool(daemon, 'local_model_setup', {}), /正在等用户从夸克网盘下好，没有从海外下载.*local_model_cancel/)
+  running = undefined
+  model.quark = ''
+  assert.match(await callTool(daemon, 'local_model_setup', { from_quark: true }), /从海外的 Hugging Face 下载/)
+  assert.deepEqual(posts, ['quark', 'direct', 'quark', 'direct', 'direct'])
+})

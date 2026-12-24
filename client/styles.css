@@ -59,6 +59,7 @@
 .lm-need { width: 100%; resize: vertical; min-height: 96px; }
 .lm-wechat { width: 220px; }
 .lm-top { align-items: flex-start; }
+.lm-way { flex: none; min-width: 74px; text-align: center; text-decoration: none; }
 .lm-full { flex-basis: 100%; }
 .lm-hw { font-size: 15px; font-weight: 500; }
 

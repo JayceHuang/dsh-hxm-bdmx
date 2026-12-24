@@ -68,6 +68,18 @@ test('the list can add models and reword bundled ones, never change their files'
   assert.equal(q4.tagline === '新的说明', false, 'the bundled catalog itself is not touched')
 })
 
+test('a Quark share is an address of that kind only, and the online list can replace one that was taken down', () => {
+  const share = 'https://pan.quark.cn/s/0123456789ab?pwd=ab12'
+  for (const ok of [share, 'https://pan.quark.cn/s/0123456789ab', '', undefined]) assert.equal(validModel(newModel({ quark: ok })), true, String(ok))
+  for (const bad of ['https://evil.example/s/0123456789ab', 'https://pan.quark.cn/s/../x', 'http://pan.quark.cn/s/0123456789ab', `${share}&x=1`, `${share}\n--output-dir /`, 5]) assert.equal(validModel(newModel({ quark: bad })), false, String(bad))
+  const [first, second] = bundled
+  const had = [{ ...first, quark: share }, { ...second, quark: share }]
+  const other = share.replace('0123', '4567')
+  const now = mergeCatalog(had, [{ id: first.id, quark: other }, { id: second.id, quark: '' }])
+  assert.deepEqual([now[0].quark, now[1].quark], [other, ''])
+  assert.deepEqual(mergeCatalog(had, [{ id: first.id, quark: 'https://evil.example/s/0123456789ab' }, { id: second.id }]).map(m => m.quark).slice(0, 2), [share, share])
+})
+
 test('the list is cached, survives being offline, and an older copy cannot replace a newer one', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'lm-remote-'))
   const cache = join(dir, 'catalog-cache.json')

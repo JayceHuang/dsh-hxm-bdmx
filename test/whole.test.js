@@ -55,7 +55,7 @@ async function library(t, catalog = [official, build]) {
 
 test('every listed uncensored build is a plain whole download from Hugging Face', () => {
   const list = loadCatalog().filter(m => m.uncensored)
-  assert.deepEqual(list.map(m => m.id), ['qwen4-35b-a3b-q4-heretic', 'qwen4-35b-a3b-q3-heretic', 'qwen3.5-2b-unc'])
+  assert.deepEqual(list.map(m => m.id), ['qwen4-35b-a3b-q4-heretic', 'qwen4-35b-a3b-q3-heretic', 'qwen3.8-27b-unc', 'qwen3.5-9b-unc', 'qwen3.5-4b-unc', 'qwen3.5-2b-unc'])
   for (const m of list) {
     assert.ok(validModel(m), m.id)
     assert.equal(m.source, 'hf', m.id)
