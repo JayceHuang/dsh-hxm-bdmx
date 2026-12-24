@@ -2,12 +2,11 @@
 // models/<id>/manifest.json records, per file, the blob it came from and the file's mtime when we verified it,
 // so a file rewritten in place by another app (imports are hard links) is caught before the model starts.
 import { existsSync, readFileSync } from 'node:fs'
-import { readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
-import { adoptFile, blobPath, ensureBlob, hashFile, modelSources, placeBlob } from './download.js'
-import { PLUGIN_DIR } from './paths.js'
-import { buildCost, ensureBuiltBlob } from './patch.js'
-import { ensureSplitBlob, splitRemaining } from './split.js'
+import { adoptFile, blobPath, ensureBlob, hashFile, isLocked, modelSources, placeBlob } from './download.js'
+import { PLUGIN_DIR, rename } from './paths.js'
+import { ensureSplitBlob, splitCost } from './split.js'
 import { validModel } from './remote.js'
 
 export function loadCatalog() {
@@ -19,13 +18,12 @@ export function loadFamilies() {
   return JSON.parse(readFileSync(join(PLUGIN_DIR, 'catalog', 'models.json'), 'utf8')).families || {}
 }
 
+/** Endings of the files an unfinished download keeps beside where the finished one goes. */
+const PARTIAL = ['.part', '.split', '.split.done']
+
 async function statOf(file) {
   try { return await stat(file) } catch { return null }
 }
-
-// Small uncensored builds that are not patches (the 2 GB exception in src/remote.js) come whole from Hugging Face,
-// which is throttled per connection in China, so they are fetched as many ranges in parallel.
-const isSplit = (m, f) => m.uncensored && !f.base
 
 export class Library {
   constructor(paths, catalog = loadCatalog()) {
@@ -82,73 +80,105 @@ export class Library {
     return out
   }
 
-  /** Bytes not yet in the blob store (for display). A file built from an official one counts what it fetches. */
-  async missingBytes(m) {
-    let n = 0
-    for (const f of m.files) {
-      if (existsSync(blobPath(this.paths.blobs, f.sha256))) continue
-      n += f.base ? (await buildCost(this.paths.blobs, f, { partial: false })).fetch : f.size
+  /**
+   * Where a file is fetched from, and whether in parallel pieces (split.js), which is how the files only Hugging Face
+   * has get here. A build from there may share a file byte for byte with an official model in the list (the Qwen4
+   * embedding shard, 11.5 GB): ModelScope has that one, so it is asked first, like for the official model.
+   */
+  origin(m, f, ownSources = []) {
+    const sources = modelSources(m.repo, f.path, m.revision, m.source, ownSources)
+    for (const x of m.source === 'hf' ? this.catalog : []) {
+      const same = x.source !== 'hf' && x.files.find(y => y.sha256 === f.sha256)
+      if (same) return { split: false, sources: [modelSources(x.repo, same.path, x.revision)[0], ...sources] }
     }
+    return { split: m.source === 'hf', sources }
+  }
+
+  /** What a file still costs, counting a partial one already on disk: bytes to fetch, and new disk space. */
+  async cost(m, f) {
+    const blob = blobPath(this.paths.blobs, f.sha256)
+    if (existsSync(blob)) return { fetch: 0, disk: 0 }
+    if (this.origin(m, f).split) return splitCost(this.paths.blobs, f)
+    const left = f.size - ((await statOf(`${blob}.part`))?.size || 0)
+    return { fetch: left, disk: left }
+  }
+
+  /** Bytes not yet in the blob store (for display). */
+  missingBytes(m) {
+    return m.files.reduce((n, f) => n + (existsSync(blobPath(this.paths.blobs, f.sha256)) ? 0 : f.size), 0)
+  }
+
+  /** Bytes the download still has to fetch. */
+  async remainingBytes(m) {
+    let n = 0
+    for (const f of m.files) n += (await this.cost(m, f)).fetch
     return n
   }
 
-  /** Bytes the download still has to fetch, counting partial files already on disk. */
-  async remainingBytes(m) {
+  /** New disk space the download needs. */
+  async roomBytes(m) {
     let n = 0
-    for (const f of m.files) {
-      const blob = blobPath(this.paths.blobs, f.sha256)
-      if (existsSync(blob)) continue
-      n += f.base ? (await buildCost(this.paths.blobs, f)).fetch
-        : isSplit(m, f) ? await splitRemaining(this.paths.blobs, f)
-        : f.size - ((await statOf(`${blob}.part`))?.size || 0)
-    }
+    for (const f of m.files) n += (await this.cost(m, f)).disk
     return n
   }
 
   /**
-   * New disk space the download needs. Usually what it fetches; a file built from an official file the user keeps
-   * is a full copy of it, and ranges written over a copy take no new space.
+   * Plugins 0.1.9 to 0.1.12 made the large uncensored builds by patching a copy of the official file. What an
+   * unfinished run left behind (up to 25 GB) helps nobody any more: the copy, and the part of the official file
+   * fetched for it. `pending` tells such a run by its entry, which lacks the `whole` mark this version sets. The part
+   * stays when the official model is waiting to be downloaded too.
    */
-  async roomBytes(m) {
-    let n = 0
-    for (const f of m.files) {
-      const blob = blobPath(this.paths.blobs, f.sha256)
-      if (existsSync(blob)) continue
-      n += f.base ? (await buildCost(this.paths.blobs, f)).disk
-        : isSplit(m, f) ? await splitRemaining(this.paths.blobs, f)
-        : f.size - ((await statOf(`${blob}.part`))?.size || 0)
+  async dropPatchLeftovers(pending) {
+    const drop = (await readdir(this.paths.blobs).catch(() => [])).filter(n => /^[0-9a-f]{64}\.patch(\.tmp)?$/.test(n))
+    for (const [id, from] of [['qwen4-35b-a3b-q4-heretic', 'qwen4-35b-a3b-q4'], ['qwen4-35b-a3b-q3-heretic', 'qwen4-35b-a3b-q3']]) {
+      const official = this.catalog.find(m => m.id === from)
+      if (official && pending[id] && !pending[id].whole && !pending[from]) drop.push(`${official.files[0].sha256}.part`)
     }
-    return n
+    for (const n of drop) await rm(join(this.paths.blobs, n), { force: true }).catch(() => {})
   }
 
-  /** Blobs used only by this model, i.e. what deleting it gives back. */
-  async ownBlobs(m) {
-    const isHash = sha => /^[0-9a-f]{64}$/.test(String(sha))
-    const mine = new Set(Object.values(await this.manifest(m)).map(e => e.sha).filter(isHash))
-    for (const other of this.catalog) {
-      if (other.id === m.id) continue
-      for (const e of Object.values(await this.manifest(other))) mine.delete(e.sha)
+  /**
+   * What only this model has a use for: its finished files, whether it is installed or its download got no further,
+   * and unfinished ones. `waiting` are the models whose downloads are to go on (state.json `pending`): what they share
+   * with this one stays, like what an installed model uses.
+   */
+  async ownFiles(m, waiting = []) {
+    const named = Object.values(await this.manifest(m)).map(e => String(e.sha)).filter(sha => /^[0-9a-f]{64}$/.test(sha))
+    const found = []
+    for (const sha of new Set([...named, ...m.files.map(f => f.sha256)])) {
+      const blob = blobPath(this.paths.blobs, sha)
+      for (const end of ['', ...PARTIAL]) {
+        const st = await statOf(blob + end)
+        if (st && !isLocked(blob)) found.push({ sha, path: blob + end, bytes: st.blocks * 512 })
+      }
     }
-    return [...mine]
+    if (!found.length) return found
+    const others = new Set()
+    for (const x of this.catalog) {
+      if (x.id === m.id) continue
+      for (const e of Object.values(await this.manifest(x))) others.add(e.sha)
+      if (waiting.includes(x.id)) for (const f of x.files) others.add(f.sha256)
+    }
+    return found.filter(f => !others.has(f.sha))
   }
 
-  async freedOnDelete(m) {
-    let n = 0
-    for (const sha of await this.ownBlobs(m)) n += (await statOf(blobPath(this.paths.blobs, sha)))?.size || 0
-    return n
+  /** Disk space deleting the model gives back, or giving up its unfinished download. */
+  async freedOnDelete(m, waiting) {
+    return (await this.ownFiles(m, waiting)).reduce((n, f) => n + f.bytes, 0)
   }
 
   async download(m, job, signal, { ownSources = [] } = {}) {
-    job.total = await this.missingBytes(m)
+    job.total = this.missingBytes(m)
     job.done = job.total - (await this.remainingBytes(m)) // a resumed download starts where it stopped
     const shas = {}
     for (const f of m.files) {
+      const { split, sources } = this.origin(m, f, ownSources)
       const o = {
-        blobsDir: this.paths.blobs, sha256: f.sha256, size: f.size, sources: modelSources(m.repo, f.path, m.revision, m.source, ownSources), signal,
+        blobsDir: this.paths.blobs, sha256: f.sha256, size: f.size, sources, signal,
         onBytes: n => { job.done += n },
-        onSource: name => { job.message = name === '核对文件' ? `正在核对 ${basename(f.path)}（大文件需要一两分钟）` : name === '复制官方文件' ? `正在复制官方文件做底子（${basename(f.path)}）` : `正在从${name}下载 ${basename(f.path)}` },
+        onSource: name => { job.message = name === '核对文件' ? `正在核对 ${basename(f.path)}（大文件需要一两分钟）` : `正在从${name}下载 ${basename(f.path)}` },
       }
-      const blob = f.base ? await ensureBuiltBlob({ ...o, file: f }) : isSplit(m, f) ? await ensureSplitBlob(o) : await ensureBlob(o)
+      const blob = await (split ? ensureSplitBlob : ensureBlob)(o)
       await placeBlob(blob, this.fileDest(m, f))
       shas[basename(f.path)] = f.sha256
     }
@@ -173,6 +203,11 @@ export class Library {
       shas[name] = sha
     }
     await this.writeManifest(m, shas)
+    // A download given up for the import. One still running for another model keeps the file it is writing.
+    for (const f of m.files) {
+      const blob = blobPath(this.paths.blobs, f.sha256)
+      if (!isLocked(blob)) for (const end of PARTIAL) await rm(blob + end, { force: true })
+    }
   }
 
   /** Re-hash any file whose mtime changed since we verified it. Throws when the content is no longer ours. */
@@ -192,10 +227,11 @@ export class Library {
     if (changed) await this.writeManifest(m, Object.fromEntries(Object.entries(entries).map(([k, e]) => [k, e.sha])))
   }
 
-  async remove(m) {
-    const own = await this.ownBlobs(m)
+  /** Delete an installed model, or what its unfinished download has on disk. */
+  async remove(m, waiting) {
+    const own = await this.ownFiles(m, waiting)
     await rm(join(this.paths.models, m.id), { recursive: true, force: true })
-    for (const sha of own) await rm(blobPath(this.paths.blobs, sha), { force: true })
+    for (const f of own) await rm(f.path, { force: true })
   }
 }
 

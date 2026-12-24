@@ -22,9 +22,12 @@ function PickRow({ model, pick, state, busy, reload, onStart }) {
   const fetchIt = (autoStart) => attempt(() => post('model/download', { id: model.id, autoStart })).then((r) => { if (r && autoStart) toast('开始下载，下完会自动启动'); reload() })
   const useFound = () => attempt(() => post('model/import', { id: model.id, autoStart: true })).then(reload)
   const stop = () => attempt(() => post('model/stop'), '已停止，DSH 换回了原来的模型').then(reload)
+  // An installed model, or what a download that never finished left on the disk.
   const remove = async () => {
-    if (!window.confirm(`删除 ${model.name}？${model.freedOnDelete ? `会释放约 ${gb(model.freedOnDelete)} 硬盘空间` : '它的文件和别的模型共用，不会释放空间'}，以后要用需要重新下载。`)) return
-    await attempt(() => post('model/delete', { id: model.id }), '已删除')
+    const what = model.installed ? `删除 ${model.name}？${model.freedOnDelete ? `会释放约 ${gb(model.freedOnDelete)} 硬盘空间` : '它的文件和别的模型共用，不会释放空间'}，以后要用需要重新下载。`
+      : `清掉 ${model.name} 没下完的部分？会释放约 ${gb(model.freedOnDelete)} 硬盘空间，以后要用需要从头下载。`
+    if (!window.confirm(what)) return
+    await attempt(() => post('model/delete', { id: model.id }), model.installed ? '已删除' : '已清掉')
     reload()
   }
 
@@ -69,6 +72,7 @@ function PickRow({ model, pick, state, busy, reload, onStart }) {
             {!model.installed && !fetching ? <Button small disabled={blocked || model.fitsDisk === false} onClick={() => fetchIt(false)}>只下载，先不启动</Button> : null}
             {!model.installed && !fetching ? <Button small disabled={blocked} onClick={() => setImporting(v => !v)}>导入已有文件</Button> : null}
             {model.installed && !running && !starting ? <Button small onClick={remove}>删除</Button> : null}
+            {!model.installed && !fetching && model.freedOnDelete ? <Button small onClick={remove}>{`清掉没下完的部分（${gb(model.freedOnDelete)}）`}</Button> : null}
           </div>
           {importing && !fetching ? <ImportForm model={model} onDone={() => { setImporting(false); reload() }} onCancel={() => setImporting(false)} /> : null}
         </div>

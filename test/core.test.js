@@ -135,6 +135,8 @@ test('nvidia-smi output parsing', () => {
 
 test('server arguments', () => {
   const a = serverArgs({ modelPath: '/m.gguf', alias: 'x', port: 18080, context: 65536, gpuLayers: 'all', thinking: false })
+  assert.ok(!a.includes('--cache-ram'), 'no figure: llama-server keeps its default')
+  assert.deepEqual(serverArgs({ modelPath: '/m.gguf', alias: 'x', port: 1, context: 32768, gpuLayers: 'none', cacheMiB: 0 }).slice(-2), ['--cache-ram', '0'])
   assert.ok(a.includes('-ngl') && a.includes('999'))
   assert.equal(a[a.indexOf('--host') + 1], '127.0.0.1')
   assert.equal(a[a.indexOf('--reasoning') + 1], 'off')
@@ -150,6 +152,8 @@ test('provider route matches what llm-pi-ai expects', () => {
   assert.equal(r.api, 'openai-completions')
   assert.equal(r.baseURL, 'http://127.0.0.1:18080/v1')
   assert.equal(r.apiKeyEnv, 'DSH_LOCAL_MODEL_KEY')
+  // DSH cuts a reply after this long without a piece of it; reading a long prompt on a slow machine takes minutes.
+  assert.ok(r.streamIdleTimeoutMs >= 20 * 60_000 && r.streamIdleTimeoutMs <= 2 ** 31 - 1)
   // DSH starts shortening a conversation at min(window x 0.8, window - 8192 - 65536): told the real 65536 that is
   // below zero and it never does (2026-12-17, DSH 0.3.0-rc.3: turn 10 of 13 failed with CONTEXT_WINDOW_EXCEEDED).
   const dshStartsAt = w => Math.floor(Math.min(w * 0.8, w - r.models[0].maxTokens - 65536))

@@ -8,7 +8,7 @@ import { test } from 'node:test'
 import { ensureBlob } from '../src/download.js'
 import { Library } from '../src/library.js'
 import { dshLink, registerModel, unregisterModel, PROVIDER } from '../src/link.js'
-import { layout } from '../src/paths.js'
+import { layout, rename } from '../src/paths.js'
 import { ModelServer } from '../src/server.js'
 import { Store } from '../src/store.js'
 
@@ -206,4 +206,22 @@ test('the package says it runs on the DSH versions it was made to run on', async
   assert.ok(lowMinor <= 2, '0.2.x, the current release, is in')
   assert.ok(highMinor >= 4, '0.3.x is in, including 0.3.0 itself')
   assert.equal(highMinor, 4, 'not promised for 0.4 and later, which nobody has run it on')
+})
+
+test('on Windows a rename waits out an antivirus scan holding the file, and gives up on real errors', async () => {
+  const busy = code => Object.assign(new Error(code), { code })
+  const waits = []
+  const wait = async ms => { waits.push(ms) }
+  // Held three times, then let go: the rename goes through.
+  let tries = 0
+  await rename('a', 'b', { platform: 'win32', wait, op: async () => { if (++tries <= 3) throw busy('EPERM') } })
+  assert.equal(tries, 4)
+  assert.deepEqual(waits, [50, 100, 200])
+  // Held for good: it gives up after the limit with the original error.
+  await assert.rejects(rename('a', 'b', { platform: 'win32', wait, limitMs: 1000, op: async () => { throw busy('EBUSY') } }), /EBUSY/)
+  // Another error, or another system: no waiting at all.
+  waits.length = 0
+  await assert.rejects(rename('a', 'b', { platform: 'win32', wait, op: async () => { throw busy('ENOENT') } }), /ENOENT/)
+  await assert.rejects(rename('a', 'b', { platform: 'darwin', wait, op: async () => { throw busy('EPERM') } }), /EPERM/)
+  assert.deepEqual(waits, [])
 })

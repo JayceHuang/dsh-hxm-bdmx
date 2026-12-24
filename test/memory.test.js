@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { totalmem } from 'node:os'
 import { test } from 'node:test'
 import { fitModel, rankCatalog } from '../src/fit.js'
-import { availableBytes, commitFreeBytes, commitNeed, commitShortage, ramNeed, ramShortage, startShortage } from '../src/memory.js'
+import { availableBytes, commitFreeBytes, commitNeed, commitShortage, promptCacheMiB, ramNeed, ramShortage, startShortage } from '../src/memory.js'
 import { DEFAULT_STATE } from '../src/store.js'
 
 const G = 1024 ** 3
@@ -141,4 +141,26 @@ test('Windows: what the system can still promise is read, and a model asking for
   assert.equal((await ask(need - G)).kind, 'commit')
   assert.equal(await ask(need + G), null)
   assert.equal(await ask(null), null)
+})
+
+test('the prompt cache only gets the memory the model leaves free, and never more than llama-server would take', () => {
+  const m4 = model('qwen3.5-4b-q4')
+  // 8 GB without a card: 3 GB kept for the system, about 4.5 GB for the model, so far less than the 8 GiB default.
+  const small = cpuOnly(8)
+  const cache = promptCacheMiB(fitModel(m4, small), small)
+  assert.ok(cache >= 512 && cache < 1024, `8 GB machine gets ${cache} MiB`)
+  // No room left at all: still enough to come back to a conversation without reading it all again.
+  const full = { ...fitModel(m4, small), needBytes: 16 * G }
+  assert.equal(promptCacheMiB(full, small), 512)
+  // A big Mac keeps llama-server's own ceiling.
+  assert.equal(promptCacheMiB(fitModel(m4, mac(64)), mac(64)), 8192)
+  // A model that fits on the card leaves the system memory to the cache; one that spills takes its share first.
+  const card = nvidia(16, 32)
+  assert.equal(promptCacheMiB(fitModel(m4, card), card), 8192)
+  const tight = nvidia(8, 16)
+  const big = fitModel(model('qwen4-35b-a3b-q4'), tight)
+  if (big.level !== 'no') assert.ok(promptCacheMiB(big, tight) < 8192)
+  // Nothing to run, no memory figure: no cache rather than a guess.
+  assert.equal(promptCacheMiB({ level: 'no', needBytes: 0 }, small), 0)
+  assert.equal(promptCacheMiB(fitModel(m4, small), { gpu: { kind: 'none' } }), 0)
 })

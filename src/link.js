@@ -50,6 +50,15 @@ export function statedWindow(context) {
   return context >= 65536 ? Math.floor(context * 0.75) + REPLY_TOKENS + DSH_HEADROOM : context
 }
 
+/**
+ * How long DSH waits for the next piece of a reply before it cuts the request (its own default is 5 minutes).
+ * While llama-server reads a long prompt it only sends keep-alive comments, which DSH does not count: measured
+ * 2026-12-19, 26K tokens took 170 s on 4 CPU threads, so a slower machine passes 5 minutes and every turn is cut
+ * and resent. A retry does carry on from what was read (cache_n 12288 of 24K), but each cut costs a round trip and
+ * the retries run out. Older DSH builds ignore the field.
+ */
+export const STREAM_IDLE_MS = 30 * 60_000
+
 /** The provider route written into llm-pi-ai settings. `real`: DSH shortens by our own rule, state the window as it is. */
 export function providerRoute({ port, modelId, name, context, real = false }) {
   return {
@@ -57,6 +66,7 @@ export function providerRoute({ port, modelId, name, context, real = false }) {
     api: 'openai-completions',
     baseURL: `http://127.0.0.1:${port}/v1`,
     apiKeyEnv: KEY_ENV,
+    streamIdleTimeoutMs: STREAM_IDLE_MS,
     models: [{ id: modelId, name, contextWindow: real ? context : statedWindow(context), maxTokens: REPLY_TOKENS, reasoningEfforts: false }],
   }
 }

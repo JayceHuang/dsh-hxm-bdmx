@@ -2,7 +2,7 @@
 // fit.js decides from the memory the computer has; this looks at what other programs hold at this moment.
 import { execFile } from 'node:child_process'
 import { freemem, totalmem } from 'node:os'
-import { budgets, fitModel, hasCard } from './fit.js'
+import { budgets, fitModel, hasCard, systemReserve } from './fit.js'
 import { detectHardware } from './hardware.js'
 import { GiB, runCapture } from './paths.js'
 
@@ -38,6 +38,31 @@ export function ramNeed(fit, hw) {
   if (!fit || fit.level === 'no') return 0
   const shared = hw?.gpu?.kind === 'apple' || hw?.gpu?.unified || !hasCard(hw)
   return shared ? fit.needBytes : Math.max(0, fit.needBytes - budgets(hw).fast)
+}
+
+/** llama-server's own ceiling for the prompt cache in memory (its --cache-ram default, MiB). */
+const PROMPT_CACHE_MAX_MIB = 8192
+/**
+ * Kept even on the tightest machine, which reads prompts slowest. Measured 2026-12-19, Qwen3.5 2B, an 8K-token
+ * conversation, another request in between (as DSH's title or summary), then the conversation again: with no cache
+ * all 8193 tokens were read again (1.7 s here, minutes on a slow CPU); with 512 MiB only 517 (0.14 s). It stays well
+ * inside MEM_SLACK, the shortfall measured to cost no speed.
+ */
+const PROMPT_CACHE_MIN_MIB = 512
+
+/**
+ * How much system memory llama-server may fill with earlier conversations, in MiB (--cache-ram). It keeps each prompt
+ * it set aside there so that coming back to a conversation (after DSH asked for a title or a summary in between) does
+ * not read it all again. Left at its default it grows up to 8 GiB that our memory plan never counted: measured
+ * 2026-12-19, Qwen3.5 2B on a Mac, six different 10.5K-token conversations took the server from 1.9 to 2.8 GB, 182 MB
+ * each, and with the cache off it stayed at 1.9 GB. So it gets what is left of the memory the model may use.
+ */
+export function promptCacheMiB(fit, hw) {
+  const ram = hw?.ramBytes || 0
+  if (!fit || fit.level === 'no' || !ram) return 0
+  const shared = hw?.gpu?.kind === 'apple' || hw?.gpu?.unified || !hasCard(hw)
+  const room = (shared ? ram - systemReserve(ram) : budgets(hw).spill) - ramNeed(fit, hw)
+  return Math.max(PROMPT_CACHE_MIN_MIB, Math.min(PROMPT_CACHE_MAX_MIB, Math.floor(room / (1024 * 1024))))
 }
 
 /**

@@ -1,10 +1,10 @@
 // The inference engine: an official llama.cpp release, pinned by build number and SHA-256.
 // b12973 is the build we ran Qwen4 (qwen4exp architecture) on; older builds cannot load it.
 import { existsSync } from 'node:fs'
-import { copyFile, mkdir, readdir, rename, rm } from 'node:fs/promises'
+import { copyFile, mkdir, readdir, rm, stat } from 'node:fs/promises'
 import { join } from 'node:path'
-import { ensureBlob } from './download.js'
-import { isWin, runCapture } from './paths.js'
+import { blobPath, ensureBlob } from './download.js'
+import { isWin, rename, runCapture } from './paths.js'
 
 export const RUNTIME_BUILD = 12973
 const TAG = `b${RUNTIME_BUILD}`
@@ -105,6 +105,8 @@ async function doInstall({ runtimeRoot, blobsDir, signal, job }) {
   const asset = assetFor()
   if (!asset) throw new Error(systemSupport().reason)
   job.total = asset.size
+  // A resumed install starts where it stopped, so a part thrown away later is taken off a count that included it.
+  job.done = (await stat(`${blobPath(blobsDir, asset.sha256)}.part`).catch(() => null))?.size || 0
   const blob = await ensureBlob({
     blobsDir, sha256: asset.sha256, size: asset.size, sources: runtimeSources(asset.file), signal,
     onBytes: n => { job.done += n },

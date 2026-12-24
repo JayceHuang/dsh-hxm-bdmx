@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "notes": "residentBytes is what must sit in (GPU) memory. Files that llama.cpp only reads on demand (Qwen4 per_layer_token_embd shard) count toward disk, not memory. kvBytesPerToken is f16 KV cache per token of context; fixedStateBytes is recurrent state that does not grow with context. revision pins the ModelScope commit the hashes were taken from; altSha256 lists older uploads we accept when importing local files (the 2026-12-04 Qwen4 Q4 upload is the one we benchmarked). source 'hf' means the files are not on ModelScope: download from hf-mirror, then Hugging Face, both pinned to revision. uncensored models are community abliterated builds, hidden unless the user turns them on. grade is a plain-language label for the quantization level, shown next to the name. families names each model family (name, maker, a one-line description) and its vendor, which picks the logo; a model's family is its `family` field. chatOnly marks a model measured to be unreliable at DSH's own work (writing files, multi-step tasks): it is listed, but recommended only when no other model can run on the computer. base (on a file) means the file is an official file with some tensors replaced: the official file is fetched from ModelScope (repo, revision, path, sha256 of the official file) and only the byte ranges [offset, length] that differ come from the file's own source; a file byte-identical to the official one has base with no ranges. The result is checked against the file's sha256; ranges are made with scripts/patch-plan.mjs.",
+  "notes": "residentBytes is what must sit in (GPU) memory. Files that llama.cpp only reads on demand (Qwen4 per_layer_token_embd shard) count toward disk, not memory. kvBytesPerToken is f16 KV cache per token of context; fixedStateBytes is recurrent state that does not grow with context. revision pins the ModelScope commit the hashes were taken from; altSha256 lists older uploads we accept when importing local files (the 2026-12-04 Qwen4 Q4 upload is the one we benchmarked). source 'hf' means the files are not on ModelScope: download from hf-mirror, then Hugging Face, both pinned to revision. uncensored models are community abliterated builds, hidden unless the user turns them on. grade is a plain-language label for the quantization level, shown next to the name. families names each model family (name, maker, a one-line description) and its vendor, which picks the logo; a model's family is its `family` field. chatOnly marks a model measured to be unreliable at DSH's own work (writing files, multi-step tasks): it is listed, but recommended only when no other model can run on the computer.",
   "families": {
     "qwen4": {
       "name": "千问 4",
@@ -219,8 +219,8 @@
       "family": "qwen4",
       "quant": "UD-Q4_K_XL",
       "rank": 59,
-      "tagline": "千问 4 去掉拒答限制的版本，基本有问必答。社区作者 OS-Software 在官方 4 位版上改的，大部分从魔搭下载，未实测。",
-      "tested": false,
+      "tagline": "千问 4 去掉拒答限制的版本，基本有问必答。从海外下载，国内可能很慢。社区作者 OS-Software 在官方 4 位版上改的，64G MacBook 上实测能在 DSH 里对话。",
+      "tested": true,
       "uncensored": true,
       "source": "hf",
       "repo": "OS-Software/Qwen4-35B-A3B-Uncensored-Heretic-v3-GGUF",
@@ -229,29 +229,13 @@
         {
           "path": "Qwen4-35B-A3B-Uncensored-Heretic-v3-UD-Q4_K_XL-00001-of-00002.gguf",
           "size": 24719106144,
-          "sha256": "527d0266c8b935641a1b0980345493968fd27f6e965b02260b4616108912f702",
-          "base": {
-            "repo": "unsloth/Qwen4-35B-A3B-GGUF",
-            "revision": "983f6a16032a76181bc8897272d1eed118805564",
-            "path": "UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf",
-            "size": 24719106144,
-            "sha256": "df7f699db92f4950ec820c89925eb40d912ea6a4c3f0388610b37ffe8a9421e6",
-            "ranges": [[21784233056,1114112],[21787575392,1114112],[21794260064,1114112],[21797602400,1114112],[21800944736,1114112],[21804287072,1114112],[21807629408,1114112],[21810971744,1114112],[21814314080,1114112],[21817656416,1114112],[21820998752,1114112],[21824341088,1114112],[21831025760,1114112],[21834368096,1114112],[21837710432,1114112],[21841052768,1114112],[21844395104,1114112],[21847737440,1114112],[21851079776,1114112],[21854422112,1114112],[21857764448,1114112],[21861106784,1114112],[22757966944,8912896],[22775792736,8912896],[22784705632,8912896],[22793618528,8912896],[22802531424,8912896],[22811444320,8912896],[22820357216,8912896],[22829270112,8912896],[22838183008,8912896],[22847095904,8912896],[22856008800,8912896],[22864921696,8912896],[22873834592,8912896],[22882747488,8912896],[22891660384,8912896],[22900573280,8912896],[23013098592,8912896],[23042065504,8912896],[23071032416,8912896],[23128966240,8912896],[23157933152,8912896],[23186900064,8912896]]
-          }
+          "sha256": "527d0266c8b935641a1b0980345493968fd27f6e965b02260b4616108912f702"
         },
         {
           "path": "Qwen4-35B-A3B-Uncensored-Heretic-v3-UD-Q4_K_XL-00002-of-00002.gguf",
           "size": 11520258240,
           "sha256": "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4",
-          "onDemand": true,
-          "base": {
-            "repo": "unsloth/Qwen4-35B-A3B-GGUF",
-            "revision": "983f6a16032a76181bc8897272d1eed118805564",
-            "path": "UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf",
-            "size": 11520258240,
-            "sha256": "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4",
-            "ranges": []
-          }
+          "onDemand": true
         }
       ],
       "residentBytes": 24719106144,
@@ -268,8 +252,8 @@
       "family": "qwen4",
       "quant": "UD-Q3_K_XL",
       "rank": 49,
-      "tagline": "32G 内存能跑的千问 4 去拒答版。社区作者 OS-Software 在官方 3 位版上改的，大部分从魔搭下载，未实测。",
-      "tested": false,
+      "tagline": "32G 内存能跑的千问 4 去拒答版。从海外下载，国内可能很慢。社区作者 OS-Software 在官方 3 位版上改的，64G MacBook 上实测能在 DSH 里对话。",
+      "tested": true,
       "uncensored": true,
       "source": "hf",
       "repo": "OS-Software/Qwen4-35B-A3B-Uncensored-Heretic-v3-GGUF",
@@ -278,29 +262,13 @@
         {
           "path": "Qwen4-35B-A3B-Uncensored-Heretic-v3-UD-Q3_K_XL-00001-of-00002.gguf",
           "size": 19360743520,
-          "sha256": "cfbe987f4de9604b8b970f8c1675d7604ebbece45b6302b08d15c289ccb8fe4c",
-          "base": {
-            "repo": "unsloth/Qwen4-35B-A3B-GGUF",
-            "revision": "983f6a16032a76181bc8897272d1eed118805564",
-            "path": "UD-Q3_K_XL/Qwen4-35B-A3B-UD-Q3_K_XL-00001-of-00002.gguf",
-            "size": 19360743520,
-            "sha256": "8f74f0d5a9dda914c5dc2046249002d529cdbb84155559514921779d68b61810",
-            "ranges": [[16532964448,1114112],[16536306784,1114112],[16542991456,1114112],[16546333792,1114112],[16549676128,1114112],[16553018464,1114112],[16556360800,1114112],[16559703136,1114112],[16563045472,1114112],[16566387808,1114112],[16569730144,1114112],[16573072480,1114112],[16579757152,1114112],[16583099488,1114112],[16586441824,1114112],[16589784160,1114112],[16593126496,1114112],[16596468832,1114112],[16599811168,1114112],[16603153504,1114112],[16606495840,1114112],[16609838176,1114112],[17506698336,8912896],[17524524128,8912896],[17533437024,8912896],[17542349920,8912896],[17551262816,8912896],[17560175712,8912896],[17569088608,8912896],[17578001504,8912896],[17586914400,8912896],[17595827296,8912896],[17604740192,8912896],[17613653088,8912896],[17622565984,8912896],[17631478880,8912896],[17640391776,8912896],[17649304672,8912896],[17761829984,8912896],[17790796896,8912896],[17819763808,8912896],[17877697632,8912896],[17906664544,8912896],[17935631456,8912896]]
-          }
+          "sha256": "cfbe987f4de9604b8b970f8c1675d7604ebbece45b6302b08d15c289ccb8fe4c"
         },
         {
           "path": "Qwen4-35B-A3B-Uncensored-Heretic-v3-UD-Q3_K_XL-00002-of-00002.gguf",
           "size": 11520258240,
           "sha256": "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4",
-          "onDemand": true,
-          "base": {
-            "repo": "unsloth/Qwen4-35B-A3B-GGUF",
-            "revision": "983f6a16032a76181bc8897272d1eed118805564",
-            "path": "UD-Q3_K_XL/Qwen4-35B-A3B-UD-Q3_K_XL-00002-of-00002.gguf",
-            "size": 11520258240,
-            "sha256": "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4",
-            "ranges": []
-          }
+          "onDemand": true
         }
       ],
       "residentBytes": 19360743520,

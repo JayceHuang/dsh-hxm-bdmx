@@ -4,8 +4,9 @@
 // a repo, a revision and file hashes; download hosts stay fixed in download.js, and the engine build stays pinned in
 // runtime.js (a model that needs a newer engine is shown as "update the plugin first").
 import { createPublicKey, verify } from 'node:crypto'
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { dirname } from 'node:path'
+import { rename } from './paths.js'
 
 export const CATALOG_URLS = ['https://bdmx.ai/local-model/catalog.json']
 /** Ed25519 public key (raw 32 bytes, base64). The private half never leaves the publisher's machine. */
@@ -28,39 +29,10 @@ export function openEnvelope(text, publicKey = PUBLIC_KEY) {
   return JSON.parse(payload.toString('utf8'))
 }
 
-/** Largest patch accepted: a few GB at most, so the piece list stays small. */
-const MAX_PATCH = 4 * 1024 ** 3
-/** Largest uncensored model allowed as a whole download instead of a patch. */
-export const MAX_WHOLE_UNCENSORED = 2 * 1024 ** 3
 const REPO = /^[A-Za-z0-9][\w.-]*\/[A-Za-z0-9][\w.-]*$/
 const validRepo = r => typeof r === 'string' && REPO.test(r) && !r.includes('..')
 const validPath = p => isStr(p, 300) && /^[\w.+() -]+(\/[\w.+() -]+)*$/.test(p) && p.endsWith('.gguf')
   && !p.split('/').some(x => x === '.' || x === '..' || x.endsWith('.') || x.endsWith(' '))
-
-/**
- * A file built from an official one (patch.js): the official file on ModelScope, the same size, and the byte ranges
- * that differ, sorted and apart. Byte-identical files name themselves as base with no ranges.
- */
-function validBase(f) {
-  const b = f.base
-  const hex = (v, n) => typeof v === 'string' && new RegExp(`^[0-9a-f]{${n}}$`).test(v)
-  // Bases are official Unsloth files only (2026-12-15): anything else could pass a large whole download off as a patch.
-  if (!b || typeof b !== 'object' || !validRepo(b.repo) || !b.repo.startsWith('unsloth/') || !hex(b.revision, 40) || !validPath(b.path) || !hex(b.sha256, 64)) return false
-  if (!Number.isSafeInteger(f.size) || b.size !== f.size || !Array.isArray(b.ranges) || b.ranges.length > 4096) return false
-  if (b.sha256 === f.sha256) return b.ranges.length === 0
-  if (!b.ranges.length) return false
-  let end = 0
-  let total = 0
-  for (const r of b.ranges) {
-    if (!Array.isArray(r) || r.length !== 2 || !Number.isSafeInteger(r[0]) || !Number.isSafeInteger(r[1])) return false
-    const [offset, len] = r
-    if (offset < end || len <= 0 || len > f.size - offset) return false
-    end = offset + len
-    total += len
-  }
-  // A patch is a small part of the file; a list covering much of it is a mistake, and the whole download is better.
-  return total <= Math.min(f.size / 10, MAX_PATCH)
-}
 
 /** A complete model entry, held to the same rules as the bundled catalog. */
 export function validModel(m) {
@@ -81,11 +53,7 @@ export function validModel(m) {
     names.add(name)
     if (!isPosInt(f.size) || !HEX64.test(f.sha256 || '')) return false
     if (f.altSha256 !== undefined && !(Array.isArray(f.altSha256) && f.altSha256.every(h => HEX64.test(h)))) return false
-    if (f.base !== undefined && !validBase(f)) return false
   }
-  // Uncensored builds are offered as patches of an official file (2026-12-15). Small models are the one exception
-  // (2026-12-16): no patchable 2B build exists, and a file under 2 GB can come whole in parallel pieces.
-  if (m.uncensored && m.files.some(f => f.base === undefined) && m.files.reduce((a, f) => a + f.size, 0) > MAX_WHOLE_UNCENSORED) return false
   const resident = m.files.filter(f => !f.onDemand).reduce((a, f) => a + f.size, 0)
   if (!isPosInt(m.residentBytes) || m.residentBytes !== resident) return false
   if (!(m.kvBytesPerToken > 0) || (m.fixedStateBytes !== undefined && !(m.fixedStateBytes >= 0))) return false

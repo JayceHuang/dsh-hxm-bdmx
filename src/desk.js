@@ -8,7 +8,7 @@ import { basename, dirname, join } from 'node:path'
 import { parseSources } from './download.js'
 import { noteEvent, noteOverflow, noteStartFailure } from './events.js'
 import { CONTEXTS, fitModel, hasCard, rankCatalog, vramShortage } from './fit.js'
-import { availableBytes, ramShortage } from './memory.js'
+import { availableBytes, promptCacheMiB, ramShortage } from './memory.js'
 import { detectHardware, vramUsedMB } from './hardware.js'
 import { Jobs, isRunningJob } from './jobs.js'
 import { findIn, Library, loadFamilies } from './library.js'
@@ -172,12 +172,12 @@ export class Desk {
     for (const r of ranked.rows) {
       const { installed, found, missingBytes, fitsDisk } = disk.get(r.id)
       models.push({
-        id: r.id, name: r.name, family: r.family || '', grade: r.grade || '', quant: r.quant, tagline: r.tagline, tested: r.tested, uncensored: Boolean(r.uncensored), overseas: r.source === 'hf' && !r.files.every(f => f.base), fit: r.fit,
+        id: r.id, name: r.name, family: r.family || '', grade: r.grade || '', quant: r.quant, tagline: r.tagline, tested: r.tested, uncensored: Boolean(r.uncensored), overseas: r.source === 'hf', fit: r.fit,
         files: r.files.map(f => f.path),
         diskBytes: r.files.reduce((a, f) => a + f.size, 0),
         missingBytes,
         fitsDisk,
-        freedOnDelete: installed ? await this.lib.freedOnDelete(r) : 0,
+        freedOnDelete: await this.lib.freedOnDelete(r, Object.keys(settings.pending || {})),
         installed,
         found: found ? { label: found.label } : null,
         needsUpdate: this.needsUpdate(r), retired: Boolean(r.retired),
@@ -277,7 +277,7 @@ export class Desk {
 
   /** Each download has its own entry, added and removed in one queued store step, so two downloads never clash. */
   setPending(id, autoStart) {
-    return this.store.update(cur => ({ pending: { ...cur.pending, [id]: { autoStart } } }))
+    return this.store.update(cur => ({ pending: { ...cur.pending, [id]: { autoStart, whole: true } } })) // whole: see dropPatchLeftovers
   }
 
   clearPending(id) {
@@ -334,7 +334,8 @@ export class Desk {
     await this.exclusive(async () => {
       // Checked again now that it is our turn: a download that started while we waited may share these files.
       if (this.jobs.list().some(j => isRunningJob(j) && (j.kind === 'download' || j.kind === 'import'))) throw busyError('有模型正在下载或导入，它们可能共用文件，等完成后再删除')
-      await this.lib.remove(m)
+      await this.lib.remove(m, Object.keys((await this.store.read()).pending || {}))
+      await this.clearPending(id) // a failed download is otherwise begun again on the next start
     })
     this.staleCatalog()
   }
@@ -363,7 +364,7 @@ export class Desk {
       const makeDefault = opts.makeDefault ?? settings.makeDefault
       const gpuLayers = hw.gpu.kind !== 'apple' && !hasCard(hw) ? 'none' : fit.level === 'slow' || fit.split ? 'auto' : 'all'
       // The port in settings is a preference: when another program holds it, the server takes the next free one.
-      const args = layers => port => serverArgs({ modelPath: this.lib.fileDest(m, m.files[0]), alias: m.id, port, context: fit.context, gpuLayers: layers, thinking: settings.thinking, apiKey: settings.apiKey, idleMinutes: settings.idleMinutes })
+      const args = layers => port => serverArgs({ modelPath: this.lib.fileDest(m, m.files[0]), alias: m.id, port, context: fit.context, gpuLayers: layers, thinking: settings.thinking, apiKey: settings.apiKey, idleMinutes: settings.idleMinutes, cacheMiB: promptCacheMiB(fit, hw) })
       // Our route stays in DSH while the model loads (after a DSH restart, or when switching models): a message sent
       // meanwhile fails on this computer instead of silently going to a cloud model.
       cancelMeasure(this) // a speed run on the model being replaced gives the server back first
@@ -477,6 +478,7 @@ export class Desk {
 
   /** Downloads cut short by closing DSH continue from their partial files. */
   async resumeDownload(pending) {
+    await this.lib.dropPatchLeftovers(pending || {})
     for (const [id, entry] of Object.entries(pending || {})) {
       const autoStart = entry?.autoStart === true
       const m = this.lib.catalog.find(x => x.id === id)

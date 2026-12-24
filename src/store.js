@@ -1,6 +1,7 @@
 // Small persisted state: chosen port, thinking mode, and which model should start with DSH.
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { dirname } from 'node:path'
+import { rename } from './paths.js'
 
 export const DEFAULT_STATE = {
   port: 18080,
@@ -19,7 +20,7 @@ export const DEFAULT_STATE = {
   apiKey: null,
   /** Model to bring back up when DSH starts; null when the user stopped it. */
   active: null,
-  /** Downloads that have not finished, by model id ({ [id]: { autoStart } }): picked up again when DSH starts. */
+  /** Downloads that have not finished, by model id ({ [id]: { autoStart, whole } }): picked up again when DSH starts. */
   pending: {},
   /** Refresh the model list from the web (a signed file; nothing about this computer is sent). */
   onlineCatalog: true,

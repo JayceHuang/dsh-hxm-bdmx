@@ -2,9 +2,10 @@
 // hard-linked into place, so files shared between models (the Qwen4 per-layer embedding shard) download once.
 import { createHash } from 'node:crypto'
 import { createReadStream, createWriteStream, existsSync } from 'node:fs'
-import { copyFile, link, mkdir, rename, rm, stat } from 'node:fs/promises'
+import { copyFile, link, mkdir, rm, stat } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { pipeline } from 'node:stream/promises'
+import { rename } from './paths.js'
 
 const STALL_MS = 60_000
 /** A source this slow for a whole window is given up for the next one in the first round (the .part file is kept). */
@@ -22,7 +23,7 @@ export function modelSources(repo, path, revision = 'master', source = 'modelsco
   const p = path.split('/').map(encodeURIComponent).join('/')
   if (source === 'hf') {
     return [
-      ...own.map(base => ({ name: `你的下载源 ${new URL(base).host}`, url: `${base}/${repo}/resolve/${revision}/${p}` })),
+      ...own.map(base => ({ own: true, name: `你的下载源 ${new URL(base).host}`, url: `${base}/${repo}/resolve/${revision}/${p}` })),
       { name: 'HF 镜像', url: `https://hf-mirror.com/${repo}/resolve/${revision}/${p}` },
       { name: 'Hugging Face', url: `https://huggingface.co/${repo}/resolve/${revision}/${p}` },
     ]
@@ -44,6 +45,13 @@ async function sizeOf(file) {
   try { return (await stat(file)).size } catch { return 0 }
 }
 
+/** Throw away a partial file, taking its bytes back off the progress count so a fresh start does not pass 100%. */
+async function dropPart(part, onBytes) {
+  const n = await sizeOf(part)
+  await rm(part, { force: true })
+  if (n) onBytes?.(-n)
+}
+
 /** Hash an existing file, reporting progress. */
 export async function hashFile(file, { signal, onBytes } = {}) {
   const hash = createHash('sha256')
@@ -56,7 +64,7 @@ export async function hashFile(file, { signal, onBytes } = {}) {
 }
 
 /** Where a partial answer starts and how long the whole file is, from "content-range: bytes 1000-1999/2000". */
-function rangeOf(res) {
+export function rangeOf(res) {
   const m = /^bytes (\d+)-\d+\/(\d+|\*)$/.exec(res.headers.get('content-range') || '')
   return m ? { start: Number(m[1]), total: Number(m[2]) || 0 } : null
 }
@@ -90,7 +98,12 @@ async function fetchInto(url, part, memo, { size, signal, onBytes, onVerify, slo
   const both = AbortSignal.any([signal, stalled.signal, tooSlow.signal])
   try {
     const res = await fetch(url, { headers: offset ? { range: `bytes=${offset}-` } : {}, redirect: 'follow', signal: both })
-    if (res.status === 416) return
+    if (res.status === 416) {
+      // Nothing left to send is only true when the part is already whole; shorter than that, this source cannot
+      // continue it (a longer part fails the size check later and starts over).
+      if (!size || offset >= size) return
+      throw Object.assign(new Error('这个下载源接不上已下载的部分，换下一个'), { noResume: true })
+    }
     if (!res.ok) throw new Error(`HTTP ${res.status}`)
     const range = res.status === 206 ? rangeOf(res) : null
     if (size && range?.total && range.total !== size) {
@@ -109,7 +122,7 @@ async function fetchInto(url, part, memo, { size, signal, onBytes, onVerify, slo
       throw Object.assign(new Error('这个下载源接不上已下载的部分，换下一个'), { noResume: true })
     }
     if (offset && res.status !== 206) {
-      await rm(part, { force: true })
+      await dropPart(part, onBytes)
       offset = 0
       memo.hash = createHash('sha256')
       memo.bytes = 0
@@ -135,12 +148,9 @@ async function fetchInto(url, part, memo, { size, signal, onBytes, onVerify, slo
   }
 }
 
-/**
- * Blobs being written right now, by path, so two jobs never write the same blob (two Qwen4 quants sharing a file, or
- * a community build made from an official file another download is fetching). The holder may also move or replace
- * the blob: a waiter always looks again after the lock is released.
- */
+/** Blobs being written right now, by path, so two jobs never write the same one (two Qwen4 quants sharing a file). */
 const locks = new Map()
+export const isLocked = key => locks.has(key)
 
 /** Run fn while holding the lock on key. Waiting stops at once when the caller cancels. */
 export async function withLock(key, signal, onWait, fn) {
@@ -172,7 +182,7 @@ export async function ensureBlob(o) {
 }
 
 /** Download blobs/<sha256> whole. The caller holds the lock on target. */
-export async function fetchBlob(o, target) {
+async function fetchBlob(o, target) {
   await mkdir(o.blobsDir, { recursive: true })
   const part = `${target}.part`
   let lastError = null
@@ -181,6 +191,7 @@ export async function fetchBlob(o, target) {
   const noResume = new Set()
   const memo = { bytes: 0, hash: null }
   for (let round = 0; round < ROUNDS; round++) {
+    lastError = null // the user is told about the last round, not about something long past
     for (const [i, source] of o.sources.entries()) {
       if (mismatched.has(source.name)) continue
       // First round only, and only when another source is left to try: later rounds take whatever speed there is.
@@ -193,14 +204,14 @@ export async function fetchBlob(o, target) {
         await fetchInto(source.url, part, memo, { size: o.size, signal: o.signal, onBytes: o.onBytes, slow, onVerify: on => o.onSource?.(on ? '核对文件' : source.name) })
       } catch (err) {
         if (o.signal.aborted) throw err
-        lastError = err
+        lastError = tellingError(lastError, err)
         // Another length than ours: another upload. No point fetching it whole to find that out.
         if (err.mismatch) mismatched.add(source.name)
         // The part is given up only when none of the sources still in play can continue it: better to start over
         // than to be stuck, but never while another source is carrying it forward.
         if (err.noResume) {
           noResume.add(source.name)
-          if (o.sources.every(x => mismatched.has(x.name) || noResume.has(x.name))) { await rm(part, { force: true }); noResume.clear() }
+          if (o.sources.every(x => mismatched.has(x.name) || noResume.has(x.name))) { await dropPart(part, o.onBytes); noResume.clear() }
         }
         continue
       }
@@ -209,7 +220,7 @@ export async function fetchBlob(o, target) {
       // The file can be shorter than what was hashed when a write failed half way: then it is read again.
       const digest = memo.bytes === got ? memo.hash.copy().digest('hex') : await hashFile(part, { signal: o.signal })
       if (got !== o.size || digest !== o.sha256.toLowerCase()) {
-        await rm(part, { force: true })
+        await dropPart(part, o.onBytes)
         // A resumed download may have joined an old partial file to the current one: retry once from zero.
         if (before > 0 && !restarted.has(source.name)) { restarted.add(source.name); lastError = new Error('续传的文件对不上，从头重新下载'); continue }
         // Complete from scratch and still different: this source serves another upload. Do not download it again.
@@ -226,12 +237,20 @@ export async function fetchBlob(o, target) {
   throw new Error(`下载失败：${plainNetError(lastError)}`)
 }
 
+/**
+ * Which failure to tell the user about: not reaching one server says less than what another one answered.
+ * huggingface.co, the last source of every file, cannot be reached from China at all, so its failure would hide the rest.
+ */
+export const tellingError = (before, err) => (before && err?.message === 'fetch failed' ? before : err)
+
 /** Node's fetch says "fetch failed" for every network problem; say what a beginner can do instead. */
 export function plainNetError(err) {
   const msg = String(err?.message || '')
   const code = String(err?.cause?.code || '')
   if (!msg) return '所有下载源都不可用'
   if (msg === 'fetch failed' || /ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ECONNRESET|ETIMEDOUT|UND_ERR/.test(code)) return '连不上下载服务器，请检查网络后重试（已下载的部分会保留）'
+  if (err.code === 'ENOSPC') return '硬盘满了，腾出空间后重试'
+  if (msg === 'HTTP 429') return '下载服务器嫌请求太多，暂时不给下，过几分钟再试'
   if (/^HTTP (403|404|410)$/.test(msg)) return `下载地址失效了（${msg}），请更新插件后再试`
   return msg
 }

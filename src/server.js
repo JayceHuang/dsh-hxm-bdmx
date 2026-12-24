@@ -1,11 +1,11 @@
 // Run one llama-server at a time on 127.0.0.1. It belongs to the DSH process: closing DSH frees the memory.
 import { spawn } from 'node:child_process'
 import { createWriteStream, existsSync } from 'node:fs'
-import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:net'
 import { setPriority } from 'node:os'
 import { dirname, join } from 'node:path'
-import { runCapture } from './paths.js'
+import { rename, runCapture } from './paths.js'
 import { idleArgs, restIn } from './sleep.js'
 
 /**
@@ -79,7 +79,7 @@ export async function health(port) {
  * gpuLayers: 'all' offloads every layer (model fits in GPU memory), 'auto' lets llama.cpp split between GPU and RAM,
  * 'none' runs on the CPU.
  */
-export function serverArgs({ modelPath, alias, port, context, gpuLayers, thinking, apiKey, idleMinutes }) {
+export function serverArgs({ modelPath, alias, port, context, gpuLayers, thinking, apiKey, idleMinutes, cacheMiB }) {
   const args = [
     '--host', '127.0.0.1', '--port', String(port),
     // llama-server answers any web page (CORS *): a key keeps pages in the browser from using the model.
@@ -95,6 +95,8 @@ export function serverArgs({ modelPath, alias, port, context, gpuLayers, thinkin
   // b12973 warns that enable_thinking through --chat-template-kwargs is deprecated; --reasoning is its replacement.
   if (!thinking) args.push('--reasoning', 'off')
   args.push(...idleArgs(idleMinutes))
+  // Memory for earlier conversations (memory.js promptCacheMiB); unset keeps llama-server's 8 GiB default.
+  if (Number.isInteger(cacheMiB) && cacheMiB >= 0) args.push('--cache-ram', String(cacheMiB))
   return args
 }
 

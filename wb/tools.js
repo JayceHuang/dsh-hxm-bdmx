@@ -70,7 +70,7 @@ export const TOOLS = [
   },
   {
     name: 'local_model_setup',
-    description: '一步装好并启动一个本地模型：已下载就直接启动；电脑里已有（LM Studio、Ollama 等下载过）就导入；否则从魔搭下载，下载完自动启动，启动后自动加到 WorkBuddy 的模型列表。下载在后台进行，关掉这个对话也不会中断，用 local_model_progress 查进度。不填 model_id 就用推荐的模型。',
+    description: '一步装好并启动一个本地模型：已下载就直接启动；电脑里已有（LM Studio、Ollama 等下载过）就导入；否则从网上下载（官方版走魔搭，去拒答版走海外的 Hugging Face，国内可能很慢），下载完自动启动，启动后自动加到 WorkBuddy 的模型列表。下载在后台进行，关掉这个对话也不会中断，用 local_model_progress 查进度。不填 model_id 就用推荐的模型。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -145,7 +145,7 @@ export async function callTool(daemon, name, args = {}) {
       }
       else if (m.found) job = (await daemon.post('model/import', { id, autoStart: true })).job
       else job = (await daemon.post('model/download', { id, autoStart: true })).job
-      const what = args.folder ? `从 ${args.folder} 导入` : m.installed ? '启动' : m.found ? `从${m.found.label}导入（不用重新下载）` : `从魔搭下载（${gb(m.missingBytes)}）`
+      const what = args.folder ? `从 ${args.folder} 导入` : m.installed ? '启动' : m.found ? `从${m.found.label}导入（不用重新下载）` : m.overseas ? `从海外的 Hugging Face 下载（${gb(m.missingBytes)}，国内可能很慢）` : `从魔搭下载（${gb(m.missingBytes)}）`
       return `${warn}已开始：${m.name}，${what}，完成后自动启动并加到 WorkBuddy 的模型列表。任务在后台运行，关掉这个对话也不会中断。当前：${job.message}。用 local_model_progress 查进度。`
     }
     case 'local_model_progress': {

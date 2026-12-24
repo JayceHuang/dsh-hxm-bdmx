@@ -105,7 +105,7 @@ test('an unfinished download is remembered across a restart, and forgotten when 
     first.lib.download = hang
     await first.downloadModel(A, { autoStart: true })
     await sleep(50)
-    assert.deepEqual((await first.store.read()).pending, { [A]: { autoStart: true } })
+    assert.deepEqual((await first.store.read()).pending, { [A]: { autoStart: true, whole: true } })
     first.closing = true
     first.jobs.stopAll()
     await sleep(50)
@@ -142,10 +142,10 @@ test('two downloads at once keep separate records', async () => {
     await desk.downloadModel(A)
     await desk.downloadModel(B, { autoStart: true })
     await sleep(50)
-    assert.deepEqual((await desk.store.read()).pending, { [A]: { autoStart: false }, [B]: { autoStart: true } })
+    assert.deepEqual((await desk.store.read()).pending, { [A]: { autoStart: false, whole: true }, [B]: { autoStart: true, whole: true } })
     release[A]()
     await sleep(50)
-    assert.deepEqual((await desk.store.read()).pending, { [B]: { autoStart: true } }, 'finishing one leaves the other')
+    assert.deepEqual((await desk.store.read()).pending, { [B]: { autoStart: true, whole: true } }, 'finishing one leaves the other')
     desk.closing = true
   })
 })
@@ -161,7 +161,7 @@ test('a download that finishes while another model is loading still starts after
     await desk.downloadModel(B, { autoStart: true })
     await sleep(100)
     assert.deepEqual(started, [], 'waits for the running start')
-    assert.deepEqual((await desk.store.read()).pending, { [B]: { autoStart: true } }, 'the promise to start survives a restart')
+    assert.deepEqual((await desk.store.read()).pending, { [B]: { autoStart: true, whole: true } }, 'the promise to start survives a restart')
     loaded()
     await sleep(700)
     assert.deepEqual(started, [B])

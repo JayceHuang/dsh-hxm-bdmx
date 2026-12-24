@@ -14,7 +14,7 @@ description: 在这台电脑上装、启动、停止本地大模型（千问等�
 怎么调用：它们是工具，不是命令行命令，不要放进终端执行。看不到它们时，先用 ToolSearch 搜 `local_model` 把工具加载出来，再像别的工具一样直接调用。没调用成功就说没查到，不要自己猜电脑配置。
 
 - `local_model_overview`：电脑配置、每个模型在这台电脑上能不能跑、推荐哪个、已下载哪些、正在运行什么。任何本地模型的问题先调它。
-- `local_model_setup`：一步装好并启动（已下载就启动，电脑里有就导入，否则从魔搭下载，完成后自动启动并加到 WorkBuddy 的模型列表）。不填 `model_id` 用推荐的。
+- `local_model_setup`：一步装好并启动（已下载就启动，电脑里有就导入，否则从网上下载，完成后自动启动并加到 WorkBuddy 的模型列表）。不填 `model_id` 用推荐的。
 - `local_model_progress`：看进度，`wait_seconds` 最多等 50 秒。
 - `local_model_stop`、`local_model_cancel`、`local_model_delete`、`local_model_settings`。
 
@@ -32,4 +32,4 @@ description: 在这台电脑上装、启动、停止本地大模型（千问等�
 - 闲置一段时间（默认 15 分钟）模型会让出内存，下一条消息自动唤醒，要多等几秒。
 - 关掉 WorkBuddy 时模型一起关掉；下次打开、新建对话时会自动启动上次用的模型，需要等它加载好再发消息。
 - 不要在用户没要求时调用 `local_model_stop` 或 `local_model_delete`。删除前确认是哪一个。
-- 去拒答版默认不列出，只有用户明确要求时才用 `local_model_settings` 打开 `show_uncensored`，并说明它可能生成不当内容。
+- 去拒答版默认不列出，只有用户明确要求时才用 `local_model_settings` 打开 `show_uncensored`，并说明它可能生成不当内容、要从海外下载、国内可能很慢。

@@ -30,9 +30,13 @@ function useDeskState() {
   }, [])
   const busy = Boolean(state?.jobs?.some(isRunning))
   React.useEffect(() => { reload() }, [reload])
+  // Each look re-reads every model's files on disk: not while the window is in the background (as resting.jsx), and
+  // at once when it comes back, so nothing shown is stale.
   React.useEffect(() => {
-    const t = setInterval(() => reload(), busy ? 1500 : 6000)
-    return () => clearInterval(t)
+    const look = () => { if (document.visibilityState === 'visible') reload() }
+    const t = setInterval(look, busy ? 1500 : 6000)
+    document.addEventListener('visibilitychange', look)
+    return () => { clearInterval(t); document.removeEventListener('visibilitychange', look) }
   }, [busy, reload])
   return { state, error, reload, busy }
 }
@@ -59,7 +63,7 @@ function UncensoredIntro({ reload }) {
     <Card title="去拒答版是什么">
       <p className="lm-muted">它们是社区作者在千问官方模型上修改出来的版本，去掉了「拒绝回答」的限制，俗称越狱版。大小和对应的官方版差不多。</p>
       <Callout tone="warn" title="用之前要知道">
-        可能生成不当内容，用在什么场合请自己把关。它们只能从海外的 Hugging Face 下载，国内网络可能很慢。6 个版本里我们只实测过最小的两个（4B 和 2B），其余的只核对过文件。
+        可能生成不当内容，用在什么场合请自己把关。它们只能从海外的 Hugging Face 下载，大的要下 30G 左右，国内网络可能很慢，也可能下不动。
       </Callout>
       <div className="lm-row">
         <Button kind="primary" onClick={() => attempt(() => post('settings', { showUncensored: true })).then(reload)}>我了解了，显示去拒答版</Button>
