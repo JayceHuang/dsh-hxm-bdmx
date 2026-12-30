@@ -214,6 +214,20 @@ test('DSH is given its own rule for our model, and then the real window', () => 
   assert.equal(providerRoute({ port: 1, modelId: 'm', name: 'n', context: 65536, real: true }).models[0].contextWindow, 65536)
 })
 
+test('our rule passes the check DSH 0.4 makes before it shortens anything', () => {
+  // resolveCompactSpec and fittedOutputCap of dsh-compaction-basic 0.4.0-rc.2 (the same in 0.4.1-alpha.1). A rule that
+  // says no minSummaryTokens gets 16384 there, and one that fails is only a line in the log: nothing is ever shortened.
+  const room = (p, window, input) => Math.min(p.maxTokens, Math.floor((window - input) - Math.min(32768, (window - input) / 4)))
+  for (const window of [65536, 131072]) {
+    const p = policyOf('local-model', 'm', window)
+    const at = Math.floor(Math.min(window * p.thresholdRatio, window - p.headroomTokens))
+    assert.ok(p.minSummaryTokens <= p.maxTokens)
+    assert.ok(room(p, window, at) >= p.minSummaryTokens, `${window}`)
+    assert.ok(room(p, window, at + 8000) >= p.minSummaryTokens, `${window}: also when one message of 8K tokens went past the threshold`)
+    assert.ok(p.quoteTokens < window * 0.16, 'less than it would quote by itself')
+  }
+})
+
 test('a compaction service DSH builds later never costs the rule already in force', () => {
   const dsh = dshWith([{ modelPolicies: Object.freeze([]) }])
   const rule = compactionRule(dsh.ctx, 'local-model')

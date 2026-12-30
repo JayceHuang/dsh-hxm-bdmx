@@ -335,14 +335,15 @@ test('the package says it runs on the DSH versions it was made to run on', async
   // 0.3.0-rc.1 and 0.3.0. The bounds are spelled out here so that changing them is a decision, not an accident.
   const { readFile } = await import('node:fs/promises')
   const range = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8')).engines.dsh
-  const m = /^>=(\d+)\.(\d+)\.(\d+)(?:-[\w.]+)? <(\d+)\.(\d+)\.(\d+)$/.exec(range)
+  const m = /^>=(\d+)\.(\d+)\.(\d+)(?:-[\w.]+)? <(\d+)\.(\d+)\.(\d+)-0$/.exec(range)
   assert.ok(m, `engines.dsh is a simple from-to range: ${range}`)
   const [lowMinor, highMinor] = [Number(m[2]), Number(m[5])]
   assert.equal(m[1], '0')
   assert.equal(m[4], '0')
   assert.ok(lowMinor <= 2, '0.2.x, the current release, is in')
-  assert.ok(highMinor >= 4, '0.3.x is in, including 0.3.0 itself')
-  assert.equal(highMinor, 4, 'not promised for 0.4 and later, which nobody has run it on')
+  // Run on 0.4.0-rc.2 and 0.4.1-alpha.1 on 2026-12-31. The "-0" keeps 0.5.0-alpha.1 and the like out: DSH counts them
+  // as below 0.5.0. Under "<0.4.0" 0.4.0-rc.2 was let in that way, and long conversations were never shortened there.
+  assert.equal(highMinor, 5, 'not promised for 0.5 and later, which nobody has run it on')
 })
 
 test('on Windows a rename waits out an antivirus scan holding the file, and gives up on real errors', async () => {

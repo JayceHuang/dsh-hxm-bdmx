@@ -7,6 +7,9 @@
 // The running services read their `config` anew at every check, so the rule is put there. It lives in memory only:
 // put again on every model start, and at the start of a turn into any service DSH has built since (an edited preset).
 //
+// DSH 0.4 starts at min(window x 0.9, window - 32768) instead and checks more (MIN_SUMMARY_TOKENS below); the rule goes
+// in the same way, checked 2026-12-31 on 0.4.0-rc.2 and 0.4.1-alpha.1.
+//
 // Nothing here is a public interface of DSH. Whenever a service cannot take the rule, policyFor() answers false and
 // the caller keeps the older way (a larger stated window, statedWindow in link.js).
 import { REPLY_TOKENS } from './link.js'
@@ -25,6 +28,13 @@ const HEADROOM_TOKENS = 4096
  * Chinese, and 4K of English.
  */
 const RETAIN_TOKENS = 4096
+/**
+ * DSH 0.4 does not shorten at all unless this much is left for the summary, and by default asks for 16384: more than
+ * the reply our window has room for. It works the default out from maxTokens only for rules it loads itself, so ours has
+ * to say it. Seen 2026-12-31 on 0.4.0-rc.2 without it: 65536 window, rule in place, nothing shortened up to 58K.
+ * Older versions do not read it. Half the reply, so one large message past the threshold still leaves enough.
+ */
+const MIN_SUMMARY_TOKENS = 4096
 
 /** The rule for one model on a window of `context` tokens. Null below 65536: see statedWindow for why 32768 is left alone. */
 export function policyOf(provider, model, context) {
@@ -36,7 +46,10 @@ export function policyOf(provider, model, context) {
     headroomTokens: HEADROOM_TOKENS,
     // The longest summary; unset it would follow the headroom, which a thinking model can use up before it writes one.
     maxTokens: REPLY_TOKENS,
+    minSummaryTokens: MIN_SUMMARY_TOKENS,
     retainTokens: RETAIN_TOKENS,
+    // DSH 0.4 keeps no messages but quotes the newest ones in the summary, counted the same way (default: 16%).
+    quoteTokens: RETAIN_TOKENS,
   }
 }
 

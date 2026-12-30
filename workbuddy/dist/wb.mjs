@@ -1931,6 +1931,7 @@ var SERVICE = "compaction";
 var THRESHOLD_RATIO = 0.75;
 var HEADROOM_TOKENS = 4096;
 var RETAIN_TOKENS = 4096;
+var MIN_SUMMARY_TOKENS = 4096;
 function policyOf(provider, model, context) {
   if (!(context >= 65536)) return null;
   return {
@@ -1940,7 +1941,10 @@ function policyOf(provider, model, context) {
     headroomTokens: HEADROOM_TOKENS,
     // The longest summary; unset it would follow the headroom, which a thinking model can use up before it writes one.
     maxTokens: REPLY_TOKENS,
-    retainTokens: RETAIN_TOKENS
+    minSummaryTokens: MIN_SUMMARY_TOKENS,
+    retainTokens: RETAIN_TOKENS,
+    // DSH 0.4 keeps no messages but quotes the newest ones in the summary, counted the same way (default: 16%).
+    quoteTokens: RETAIN_TOKENS
   };
 }
 function services(ctx) {
