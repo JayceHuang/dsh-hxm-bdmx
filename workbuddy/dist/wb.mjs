@@ -78,6 +78,269 @@ function runCapture(cmd, args2, opts = {}) {
   });
 }
 
+// src/update.js
+import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
+
+// src/hardware.js
+import { cpus, platform, totalmem } from "node:os";
+var TTL = 10 * 6e4;
+var cached = null;
+function parseNvidiaSmi(text2) {
+  const gpus = [];
+  for (const line of String(text2).split(/\r?\n/)) {
+    const m = /^(.+?),\s*(\d+)\s*$/.exec(line.trim());
+    if (m) gpus.push({ name: m[1].trim(), vramBytes: Number(m[2]) * 1024 * 1024 });
+    else if (/^(.+?),\s*\[N\/A\]\s*$/i.test(line.trim())) gpus.push({ name: line.trim().replace(/,\s*\[N\/A\]\s*$/i, "").trim(), vramBytes: 0, unified: true });
+  }
+  return gpus;
+}
+async function nvidia() {
+  const sysRoot = process.env.SystemRoot || process.env.windir || "C:\\Windows";
+  const candidates = isWin ? ["nvidia-smi", `${sysRoot}\\System32\\nvidia-smi.exe`] : ["nvidia-smi"];
+  for (const cmd of candidates) {
+    const r = await runCapture(cmd, ["--query-gpu=name,memory.total", "--format=csv,noheader,nounits"], { timeout: 1e4 });
+    if (r.code === 0) {
+      const gpus = parseNvidiaSmi(r.stdout);
+      if (gpus.length) return gpus;
+    }
+  }
+  return [];
+}
+async function macChip() {
+  const r = await runCapture("sysctl", ["-n", "machdep.cpu.brand_string"]);
+  return r.code === 0 ? r.stdout.trim() : cpus()[0]?.model || "Mac";
+}
+async function appleGpuCores() {
+  const r = await runCapture("ioreg", ["-rc", "AGXAccelerator", "-d1"], { timeout: 5e3 });
+  const m = /"gpu-core-count"\s*=\s*(\d+)/.exec(r.stdout || "");
+  return m ? Number(m[1]) : 0;
+}
+async function onBattery() {
+  if (isMac) {
+    const r = await runCapture("pmset", ["-g", "batt"], { timeout: 5e3 });
+    return r.code !== 0 ? null : r.stdout.includes("'Battery Power'") ? true : r.stdout.includes("'AC Power'") ? false : null;
+  }
+  if (isWin) {
+    const r = await runCapture("powershell", ["-NoProfile", "-Command", "(Get-CimInstance Win32_Battery | Select-Object -First 1 -ExpandProperty BatteryStatus)"], { timeout: 15e3 });
+    const v = r.code === 0 ? r.stdout.trim() : "";
+    return v === "" ? null : v === "1";
+  }
+  return null;
+}
+async function memoryInUse(pid) {
+  let rssMB = 0;
+  if (isWin) {
+    const r = await runCapture("powershell", ["-NoProfile", "-Command", `(Get-Process -Id ${Number(pid)}).WorkingSet64`], { timeout: 15e3 });
+    rssMB = Math.round(Number(r.stdout.trim()) / 1024 ** 2) || 0;
+  } else {
+    const r = await runCapture("ps", ["-o", "rss=", "-p", String(Number(pid))], { timeout: 5e3 });
+    rssMB = Math.round(Number(r.stdout.trim()) / 1024) || 0;
+  }
+  return { rssMB, vramUsedMB: await vramUsedMB() };
+}
+function parseVramUsed(text2) {
+  let best = null;
+  for (const line of String(text2).split(/\r?\n/)) {
+    const m = /^\s*(\d+)\s*,\s*(\d+)\s*$/.exec(line);
+    if (m && (!best || Number(m[1]) > best.total)) best = { total: Number(m[1]), used: Number(m[2]) };
+  }
+  return best ? best.used : 0;
+}
+async function vramUsedMB() {
+  if (isMac) return 0;
+  const sysRoot = process.env.SystemRoot || process.env.windir || "C:\\Windows";
+  for (const cmd of isWin ? ["nvidia-smi", `${sysRoot}\\System32\\nvidia-smi.exe`] : ["nvidia-smi"]) {
+    const r = await runCapture(cmd, ["--query-gpu=memory.total,memory.used", "--format=csv,noheader,nounits"], { timeout: 1e4 });
+    if (r.code === 0) return parseVramUsed(r.stdout);
+  }
+  return 0;
+}
+function parseGpuDraw(text2) {
+  let best = null;
+  for (const line of String(text2).split(/\r?\n/)) {
+    const m = /^\s*([^,]+?)\s*,\s*([^,]+?)\s*,\s*([^,]+?)\s*$/.exec(line);
+    if (m && /^(\d+|\[N\/A\])$/i.test(m[1]) && (!best || (Number(m[1]) || 0) > best.total)) best = { total: Number(m[1]) || 0, powerW: Number(m[2]) || 0, tempC: Number(m[3]) || 0 };
+  }
+  return best ? { powerW: Math.round(best.powerW), tempC: Math.round(best.tempC) } : { powerW: 0, tempC: 0 };
+}
+async function gpuDraw() {
+  if (isMac) return { powerW: 0, tempC: 0 };
+  const sysRoot = process.env.SystemRoot || process.env.windir || "C:\\Windows";
+  for (const cmd of isWin ? ["nvidia-smi", `${sysRoot}\\System32\\nvidia-smi.exe`] : ["nvidia-smi"]) {
+    const r = await runCapture(cmd, ["--query-gpu=memory.total,power.draw,temperature.gpu", "--format=csv,noheader,nounits"], { timeout: 1e4 });
+    if (r.code === 0) return parseGpuDraw(r.stdout);
+  }
+  return { powerW: 0, tempC: 0 };
+}
+var VIRTUAL = /parsec|virtual|basic (display|render)|remote|mirror|indirect|idd|displaylink|citrix|vmware|hyper-v|qxl|teamviewer|todesk|sunlogin|oray|spacedesk|anydesk|gameviewer|rdp/i;
+var MIN_CARD_BYTES = 3 * 1024 ** 3;
+var INTEGRATED = /radeon(\(tm\))?\s+(graphics|vega|\d{3}m\b)|intel(?!.*\barc(\(tm\))?\s+(pro\s+)?[ab]\d{2,3})/i;
+var isCard = (a) => Boolean(a) && a.vramBytes >= MIN_CARD_BYTES && !INTEGRATED.test(a.name);
+function pickAdapter(text2) {
+  let best = null;
+  for (const line of String(text2).split(/\r?\n/)) {
+    const m = /^(.+?)\|(\d*)\s*$/.exec(line.trim());
+    if (!m || VIRTUAL.test(m[1])) continue;
+    const a = { name: m[1].trim(), vramBytes: Number(m[2]) || 0 };
+    if (!best || a.vramBytes > best.vramBytes) best = a;
+  }
+  return best;
+}
+var ADAPTERS_PS = [
+  "$mem = @{}",
+  "Get-ChildItem 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Class\\{4d36e968-e325-11ce-bfc1-08002be10318}' -ErrorAction SilentlyContinue | ForEach-Object {",
+  "  $p = Get-ItemProperty $_.PSPath -ErrorAction SilentlyContinue; $d = [string]$p.DriverDesc; $v = $p.'HardwareInformation.qwMemorySize'; $m = [uint64]0",
+  "  try { if ($v -is [byte[]]) { $m = [BitConverter]::ToUInt64($v, 0) } elseif ($v) { $m = [uint64]$v } } catch {}",
+  "  if ($d -and $m -gt [uint64]$mem[$d]) { $mem[$d] = $m }",
+  "}",
+  'Get-CimInstance Win32_VideoController | ForEach-Object { "$($_.Name)|$([uint64]$mem[[string]$_.Name])" }'
+].join("\n");
+async function otherGpu() {
+  if (!isWin) return null;
+  const r = await runCapture("powershell", ["-NoProfile", "-Command", ADAPTERS_PS], { timeout: 2e4 });
+  if (r.code === 0 && r.stdout.trim()) return pickAdapter(r.stdout);
+  const names = await runCapture("powershell", ["-NoProfile", "-Command", '(Get-CimInstance Win32_VideoController | ForEach-Object { "$($_.Name)|" })'], { timeout: 15e3 });
+  return names.code === 0 ? pickAdapter(names.stdout) : null;
+}
+var RAM_TYPES = { 24: "DDR3", 26: "DDR4", 29: "LPDDR3", 30: "LPDDR4", 34: "DDR5", 35: "LPDDR5" };
+function parseRam(text2) {
+  const mods = String(text2).split(/\r?\n/).map((l) => /^(\d*)\|(\d*)\|(\d*)\|(\d*)\s*$/.exec(l.trim())).filter(Boolean);
+  if (!mods.length) return { type: "", mhz: 0, sticks: 0 };
+  const types = [...new Set(mods.map((m) => RAM_TYPES[Number(m[1])] || ""))];
+  const speeds = mods.map((m) => Number(m[2]) || Number(m[3]) || 0).filter((n) => n > 0 && n < 2e4);
+  return { type: types.length === 1 ? types[0] : "", mhz: speeds.length ? Math.min(...speeds) : 0, sticks: Math.min(mods.length, 64) };
+}
+async function ramSpec() {
+  if (!isWin) return parseRam("");
+  const r = await runCapture("powershell", ["-NoProfile", "-Command", 'Get-CimInstance Win32_PhysicalMemory | ForEach-Object { "$($_.SMBIOSMemoryType)|$($_.ConfiguredClockSpeed)|$($_.Speed)|$($_.Capacity)" }'], { timeout: 15e3 });
+  return parseRam(r.code === 0 ? r.stdout : "");
+}
+async function detectHardware({ refresh = false } = {}) {
+  if (cached && !refresh && Date.now() - cached.at < TTL) return cached.value;
+  const os = platform();
+  const arch = process.arch;
+  const ramBytes = totalmem();
+  let value;
+  if (isMac && arch === "arm64") {
+    const chip = await macChip();
+    value = { os, arch, cpu: chip, ramBytes, gpu: { kind: "apple", name: chip, vramBytes: 0, cores: await appleGpuCores() }, backend: "metal" };
+  } else {
+    const cpu = cpus()[0]?.model?.trim() || "";
+    const gpus = isMac ? [] : await nvidia();
+    if (gpus.length) {
+      const best = gpus.reduce((a, b) => b.vramBytes > a.vramBytes ? b : a);
+      value = { os, arch, cpu, ramBytes, gpu: { kind: "nvidia", name: best.name, vramBytes: best.vramBytes, ...best.unified ? { unified: true } : {} }, backend: "vulkan" };
+    } else {
+      const card = await otherGpu();
+      const vramBytes = isCard(card) ? card.vramBytes : 0;
+      value = { os, arch, cpu, ramBytes, gpu: { kind: card ? "other" : "none", name: card?.name || "", vramBytes }, backend: isMac ? "cpu" : "vulkan" };
+    }
+    value.ram = await ramSpec();
+  }
+  cached = { at: Date.now(), value };
+  return value;
+}
+
+// src/update.js
+var pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
+var CURRENT = pkg.version;
+var VERSION_URL = "https://bdmx.ai/api/local-model/version";
+var channelHeader = (channel) => ({ "x-bdmx-channel": channel });
+var REGISTRIES = ["https://registry.npmmirror.com/", "https://registry.npmjs.org/"];
+var DAY_MS = 24 * 60 * 6e4;
+var HOUR_MS = 60 * 6e4;
+var TIMEOUT_MS = 5e3;
+function compareVersions(a, b) {
+  const parse = (v) => /^\d+\.\d+\.\d+$/.test(v || "") ? v.split(".").map(Number) : null;
+  const x = parse(a), y = parse(b);
+  if (!x || !y) return 0;
+  for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] > y[i] ? 1 : -1;
+  return 0;
+}
+var notesOf = (doc) => typeof doc?.updateNotes === "string" ? doc.updateNotes.slice(0, 200) : typeof doc?.notes === "string" ? doc.notes.slice(0, 200) : "";
+async function fetchLatest(name, { ping: ping2 = null, versionUrl = VERSION_URL, registries = REGISTRIES, fetchImpl = fetch } = {}) {
+  const get = async (url, headers = {}) => {
+    const res = await fetchImpl(url, { signal: AbortSignal.timeout(TIMEOUT_MS), headers: { accept: "application/json", ...headers }, redirect: "error" });
+    return res.ok ? res.json() : null;
+  };
+  let siteAnswered = false;
+  if (ping2 && versionUrl) {
+    try {
+      const doc = await get(`${versionUrl}?${new URLSearchParams(ping2)}`, channelHeader("dsh"));
+      siteAnswered = doc?.ok === true;
+      if (doc?.ok === true && typeof doc.latest === "string") return { version: doc.latest, notes: notesOf(doc) };
+    } catch {
+    }
+  }
+  for (const base of registries) {
+    try {
+      const doc = await get(`${base}${name.replace("/", "%2F")}/latest`);
+      if (typeof doc?.version === "string") return { version: doc.version, notes: notesOf(doc) };
+    } catch {
+    }
+  }
+  return siteAnswered ? { version: null, notes: "" } : null;
+}
+async function monthlyId(desk, now) {
+  const month = new Date(now).toISOString().slice(0, 7);
+  const s = await desk.store.update((cur) => cur.pingId && cur.pingMonth === month ? {} : { pingId: randomUUID(), pingMonth: month });
+  return s.pingId;
+}
+async function pingFields(desk, now) {
+  const hw = await detectHardware().catch(() => null);
+  return { id: await monthlyId(desk, now), v: CURRENT, os: process.platform, arch: process.arch, backend: hw?.backend || "" };
+}
+function checkUpdate(desk, opts = {}) {
+  if (desk.updateChecking && !opts.force) return desk.updateChecking;
+  const run = checkOnce(desk, opts).finally(() => {
+    if (desk.updateChecking === run) desk.updateChecking = null;
+  });
+  if (!opts.force) desk.updateChecking = run;
+  return run;
+}
+async function checkOnce(desk, { force = false, now = Date.now(), fetchLatestImpl = fetchLatest } = {}) {
+  const s = await desk.store.read();
+  let enabled = s.checkUpdates !== false;
+  const answer = (c) => ({ current: CURRENT, enabled, checkedAt: c?.answered ? c.at : null, latest: c && compareVersions(c.version, CURRENT) > 0 ? c.version : null, notes: c?.notes || "" });
+  if (!force && !enabled) return answer(null);
+  const cached2 = s.updateCheck;
+  if (!force && cached2 && now - cached2.at < (cached2.answered ? DAY_MS : HOUR_MS)) return answer(cached2);
+  let ping2 = enabled ? await pingFields(desk, now) : null;
+  enabled = (await desk.store.read()).checkUpdates !== false;
+  if (!force && !enabled) return answer(null);
+  if (!enabled) ping2 = null;
+  const found = await fetchLatestImpl(pkg.name, { ping: ping2 });
+  if (!found) {
+    await desk.store.update({ updateCheck: { ...cached2, at: now, version: cached2?.version || null, answered: false } });
+    return { ...answer(cached2), failed: force };
+  }
+  const record = { at: now, version: found.version, notes: found.notes, answered: true };
+  await desk.store.update({ updateCheck: record });
+  return answer(record);
+}
+var HOW_TO = "\u8BF7\u70B9\u5DE6\u8FB9\u7684\u300C\u63D2\u4EF6\u300D\uFF0C\u5728\u300C\u5DF2\u5B89\u88C5\u63D2\u4EF6\u300D\u91CC\u70B9 dsh-hxm-bdmx \u8FD9\u5F20\u5361\u7247\uFF0C\u518D\u70B9\u53F3\u4E0A\u89D2\u7684\u66F4\u65B0\u6309\u94AE\uFF1B\u5361\u7247\u4E0D\u89C1\u4E86\u7684\u8BDD\uFF0C\u5728\u63D2\u4EF6\u9875\u91CD\u65B0\u5B89\u88C5 dsh-hxm-bdmx";
+function applyUpdate(desk, opts = {}) {
+  desk.updating ||= runUpdate(desk, opts).finally(() => {
+    desk.updating = null;
+  });
+  return desk.updating;
+}
+async function runUpdate(desk, { check = checkUpdate } = {}) {
+  const info = await check(desk, { force: true });
+  if (!info.latest) throw Object.assign(new Error(info.failed ? "\u6CA1\u8FDE\u4E0A\uFF0C\u67E5\u4E0D\u5230\u6700\u65B0\u7248\u672C\uFF0C\u8FC7\u4F1A\u513F\u518D\u8BD5" : "\u5DF2\u7ECF\u662F\u6700\u65B0\u7248\u672C"), { status: 409 });
+  const manager = desk.ctx.get?.("pluginManager");
+  if (typeof manager?.updateBundle !== "function") throw Object.assign(new Error(`\u8FD9\u4E2A\u7248\u672C\u7684 DeepSeek Harness \u4E0D\u652F\u6301\u5728\u8FD9\u91CC\u66F4\u65B0\u3002${HOW_TO}\u3002`), { status: 501 });
+  const out = await manager.updateBundle(pkg.name, info.latest);
+  const r = out?.result;
+  const done = out?.step === "install" && ["applied", "restart-required", "overridden"].includes(r?.application);
+  if (!done) {
+    const why = String(r?.error?.diagnostic || r?.error?.code || r?.application || out?.step || "").slice(0, 200);
+    throw Object.assign(new Error(`\u66F4\u65B0\u6CA1\u6709\u6210\u529F${why ? `\uFF08${why}\uFF09` : ""}\u3002${HOW_TO}\u3002`), { status: 502 });
+  }
+  return { from: CURRENT, to: info.latest, restart: r.application !== "applied" };
+}
+
 // wb/daemon.js
 import { randomBytes as randomBytes2 } from "node:crypto";
 import { mkdir as mkdir9, open as open2, readFile as readFile8, rename as rename3, rm as rm7, stat as stat8, writeFile as writeFile7 } from "node:fs/promises";
@@ -87,7 +350,7 @@ import { join as join14 } from "node:path";
 
 // src/desk.js
 import { randomBytes } from "node:crypto";
-import { dirname as dirname8, join as join9 } from "node:path";
+import { basename as basename5, dirname as dirname8, join as join9 } from "node:path";
 
 // src/disk.js
 import { existsSync } from "node:fs";
@@ -125,6 +388,460 @@ function assertRoom(free, need, verb) {
   }
 }
 
+// src/bench.js
+import { randomUUID as randomUUID2 } from "node:crypto";
+import { readFileSync as readFileSync2 } from "node:fs";
+
+// src/fit.js
+var CONTEXTS = [131072, 65536, 32768];
+var ROOMY_SHARE = 0.6;
+var LEVEL_ORDER = { smooth: 3, ok: 2, slow: 1, no: 0 };
+var LEVEL_LABEL = { smooth: "\u6D41\u7545", ok: "\u80FD\u8DD1", slow: "\u80FD\u8DD1\u4F46\u6162", no: "\u8DD1\u4E0D\u52A8" };
+function estimateBytes(model, context) {
+  const resident = model.residentBytes;
+  const kv = model.kvBytesPerToken * context;
+  const overhead = 0.8 * GiB + 0.04 * resident;
+  return resident + kv + (model.fixedStateBytes || 0) + overhead;
+}
+var hasCard = (hw) => hw?.gpu?.kind === "nvidia" || hw?.gpu?.kind === "other" && hw.gpu.vramBytes > 0;
+function budgets(hw) {
+  const ram = hw.ramBytes;
+  const reserve = systemReserve(ram);
+  if (hw.gpu.kind === "apple") {
+    const gpuLimit = ram * (ram > 36 * GiB ? 0.75 : 0.67);
+    return { kind: "apple", fast: Math.min(gpuLimit, ram - reserve), spill: 0 };
+  }
+  if (hw.gpu.kind === "nvidia" && hw.gpu.unified) {
+    return { kind: "unified", fast: Math.min(ram * 0.93, ram - reserve), spill: 0 };
+  }
+  if (hasCard(hw)) {
+    return { kind: hw.gpu.kind === "nvidia" ? "nvidia" : "card", fast: Math.max(0, hw.gpu.vramBytes - 0.8 * GiB), spill: Math.max(0, ram - reserve - 2 * GiB) * 0.8 };
+  }
+  return { kind: "cpu", fast: 0, spill: Math.max(0, ram - reserve) };
+}
+function systemReserve(ram) {
+  return Math.min(6 * GiB, Math.max(3 * GiB, ram * 0.25));
+}
+var SPARSE_SPILL = 1.85 * GiB;
+function level(needBytes, b, sparse = false) {
+  if (b.fast > 0) {
+    if (needBytes <= b.fast * 0.85) return "smooth";
+    if (needBytes <= b.fast) return "ok";
+    if (sparse && b.kind === "nvidia" && needBytes <= Math.min(b.fast + SPARSE_SPILL, b.fast + b.spill)) return "ok";
+  }
+  if (needBytes <= b.fast + b.spill) return "slow";
+  return "no";
+}
+var gb = (bytes) => Math.round(bytes / GiB * 10) / 10;
+function fitModel(model, hw, wanted = 0, allowed2 = CONTEXTS) {
+  const b = budgets(hw);
+  const max = model.contextMax || 131072;
+  const usable = allowed2.filter((c) => c <= max);
+  if (!usable.length) {
+    const reason2 = `\u8FD9\u4E2A\u6A21\u578B\u6700\u591A\u53EA\u80FD\u8BB0\u4F4F ${Math.round(max / 1024)}K\uFF0C\u8FD9\u91CC\u81F3\u5C11\u8981 ${Math.round(allowed2[allowed2.length - 1] / 1024)}K`;
+    return { level: "no", label: LEVEL_LABEL.no, context: 0, split: false, needBytes: 0, budgetBytes: 0, reason: reason2 };
+  }
+  const contexts = usable.includes(wanted) ? [wanted] : usable.filter((c) => c <= 65536 || estimateBytes(model, c) <= b.fast * ROOMY_SHARE);
+  const floor = contexts[contexts.length - 1];
+  const sparse = Boolean(model.sparse);
+  const best = level(estimateBytes(model, floor), b, sparse);
+  const whole = estimateBytes(model, floor) <= b.fast;
+  const context = contexts.find((c) => level(estimateBytes(model, c), b, sparse) === best && (!whole || estimateBytes(model, c) <= b.fast)) ?? floor;
+  const need = estimateBytes(model, context);
+  const split = b.fast > 0 && b.spill > 0 && best !== "no" && need > b.fast;
+  const available = b.fast + (split ? b.spill : 0);
+  const reason = best === "no" ? `${contexts.length === 1 && contexts[0] === wanted ? `\u5BF9\u8BDD\u957F\u5EA6\u56FA\u5B9A\u6210 ${wanted / 1024}K \u65F6\u9700\u8981\u7EA6` : "\u81F3\u5C11\u9700\u8981\u7EA6"} ${gb(estimateBytes(model, floor))}G\uFF0C\u8FD9\u53F0\u7535\u8111\u6700\u591A\u80FD\u7ED9\u6A21\u578B\u7EA6 ${gb(b.fast + b.spill)}G` : `\u9700\u8981\u7EA6 ${gb(need)}G\uFF0C\u8FD9\u53F0\u7535\u8111\u80FD\u7ED9\u6A21\u578B\u7EA6 ${gb(available)}G`;
+  return { level: best, label: LEVEL_LABEL[best], context, split, needBytes: Math.round(need), budgetBytes: Math.round(b.fast + (split || best === "slow" || best === "no" ? b.spill : 0)), reason };
+}
+var VRAM_SLACK = 2 * GiB;
+function vramShortage(fit, hw, usedBytes) {
+  if (hw?.gpu?.kind !== "nvidia" || !(usedBytes > 0)) return null;
+  const b = budgets(hw);
+  const planned = Math.min(fit.needBytes, b.fast);
+  const free = Math.max(0, hw.gpu.vramBytes - usedBytes);
+  const short = planned - free;
+  if (!(short > VRAM_SLACK)) return null;
+  return { usedBytes: Math.round(usedBytes), freeBytes: Math.round(free), plannedBytes: Math.round(planned), shortBytes: Math.round(short) };
+}
+function rankCatalog(models, hw, fitsDisk = () => true, wanted = 0, contexts = CONTEXTS) {
+  const rows = models.map((m) => ({ ...m, fit: fitModel(m, hw, wanted, contexts) }));
+  const pickAmong = (usable, uncensored, chatOnly) => {
+    for (const lv of ["smooth", "ok", "slow"]) {
+      const pool = rows.filter((r) => r.fit.level === lv && Boolean(r.uncensored) === uncensored && Boolean(r.chatOnly) === chatOnly && !r.unavailable && usable(r));
+      if (!pool.length) continue;
+      return lv === "slow" ? pool.reduce((a, c) => c.fit.needBytes < a.fit.needBytes ? c : a).id : pool.reduce((a, c) => c.rank > a.rank ? c : a).id;
+    }
+    return null;
+  };
+  const pick = (usable, uncensored = false) => pickAmong(usable, uncensored, false) ?? pickAmong(usable, uncensored, true);
+  const ideal = pick(() => true);
+  const recommended = pick(fitsDisk);
+  const recommendedUncensored = pick(fitsDisk, true);
+  rows.sort((a, c) => LEVEL_ORDER[c.fit.level] - LEVEL_ORDER[a.fit.level] || c.rank - a.rank);
+  return { rows, recommended, ideal, recommendedUncensored };
+}
+
+// src/bench.js
+var SHARE_URL = "https://bdmx.ai/api/local-model/bench";
+var BENCH_VERSION = 3;
+var text = (name) => readFileSync2(new URL(`../catalog/${name}`, import.meta.url), "utf8").trim();
+var BENCH_PROMPT = `${text("bench-short.txt")}
+
+\u8BF7\u628A\u4E0A\u9762\u7684\u5185\u5BB9\u6539\u5199\u6210\u4E00\u7BC7 600 \u5B57\u5DE6\u53F3\u7684\u79D1\u666E\u77ED\u6587\uFF0C\u76F4\u63A5\u5199\u6B63\u6587\u3002`;
+var LONG_PROMPT = `${text("bench-long.txt")}
+
+\u7528\u4E09\u53E5\u8BDD\u6982\u62EC\u4E0A\u9762\u7684\u5185\u5BB9\u3002`;
+var MAX_TOKENS = 200;
+var LONG_LIMIT_SEC = 180;
+var round1 = (n) => Math.round(n * 10) / 10;
+async function ask({ port, apiKey, modelId, signal, fetchImpl }, content, maxTokens) {
+  const started = Date.now();
+  const res = await fetchImpl(`http://127.0.0.1:${port}/v1/chat/completions`, {
+    method: "POST",
+    headers: { "content-type": "application/json", authorization: `Bearer ${apiKey}` },
+    // cache_prompt off: a second run must read the text again, not reuse the first run's work. Thinking off whatever
+    // the user chose, so every computer writes the same kind of answer.
+    body: JSON.stringify({ model: modelId, messages: [{ role: "user", content }], max_tokens: maxTokens, temperature: 0, stream: false, cache_prompt: false, chat_template_kwargs: { enable_thinking: false } }),
+    signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(10 * 6e4)]) : AbortSignal.timeout(10 * 6e4)
+  });
+  if (!res.ok) throw new Error(`\u6D4B\u901F\u6CA1\u6709\u6210\u529F\uFF08HTTP ${res.status}\uFF09`);
+  const data = await res.json();
+  return { data, wallMs: Date.now() - started };
+}
+async function runBench({ port, apiKey, modelId, signal, fetchImpl = fetch }) {
+  const opts = { port, apiKey, modelId, signal, fetchImpl };
+  const { data, wallMs } = await ask(opts, BENCH_PROMPT, MAX_TOKENS);
+  const text2 = String(data.choices?.[0]?.message?.content || "");
+  const t = data.timings || {};
+  const promptTokens = t.prompt_n ?? data.usage?.prompt_tokens ?? 0;
+  const genTokens = t.predicted_n ?? data.usage?.completion_tokens ?? 0;
+  const genMs = t.predicted_ms ?? wallMs;
+  if (!genTokens || !genMs) throw new Error("\u6D4B\u901F\u6CA1\u6709\u62FF\u5230\u7ED3\u679C");
+  const promptPerSec = t.prompt_ms ? round1(promptTokens / (t.prompt_ms / 1e3)) : 0;
+  const out = {
+    promptTokens,
+    promptPerSec,
+    genTokens,
+    genPerSec: round1(genTokens / (genMs / 1e3)),
+    charsPerSec: round1(text2.length / (genMs / 1e3)),
+    longPromptTokens: 0,
+    longPromptPerSec: 0,
+    longFirstTokenMs: 0
+  };
+  if (promptPerSec > 0 && 7300 / promptPerSec <= LONG_LIMIT_SEC) {
+    try {
+      const long = await ask(opts, LONG_PROMPT, 8);
+      const lt = long.data.timings || {};
+      if (lt.prompt_n && lt.prompt_ms) {
+        out.longPromptTokens = lt.prompt_n;
+        out.longPromptPerSec = round1(lt.prompt_n / (lt.prompt_ms / 1e3));
+        out.longFirstTokenMs = Math.round(lt.prompt_ms);
+      }
+    } catch (err) {
+      if (signal?.aborted) throw err;
+    }
+  }
+  return out;
+}
+function failureKind(message) {
+  const m = String(message || "");
+  if (m.includes("\u5185\u5B58\u4E0D\u591F")) return "out_of_memory";
+  if (m.includes("VC++")) return "missing_runtime";
+  if (m.includes("\u7AEF\u53E3")) return "port";
+  if (m.includes("\u8D85\u8FC7 10 \u5206\u949F")) return "load_timeout";
+  if (m.includes("\u610F\u5916\u5173\u6389") || m.includes("\u9000\u51FA\u4E86")) return "crashed";
+  return "other";
+}
+var FAILURE_KINDS = ["out_of_memory", "missing_runtime", "port", "load_timeout", "crashed", "other"];
+var label = (v, max = 80) => String(v ?? "").replace(/[^\P{C}]/gu, " ").trim().slice(0, max);
+var num = (v) => Number.isFinite(v) && v >= 0 ? v : 0;
+function computerInfo(hw, battery = null) {
+  return {
+    os: label(hw.os, 20),
+    arch: label(hw.arch, 20),
+    cpu: label(hw.cpu),
+    ramGB: Math.round(num(hw.ramBytes) / 1024 ** 3),
+    // Windows: memory generation, speed and module count. What spills off the card runs at the speed of system memory.
+    ramType: label(hw.ram?.type, 10),
+    ramMHz: Math.round(num(hw.ram?.mhz)),
+    ramSticks: Math.round(num(hw.ram?.sticks)),
+    gpuKind: label(hw.gpu.kind, 20),
+    gpu: label(hw.gpu.name),
+    vramGB: Math.round(num(hw.gpu.vramBytes) / 1024 ** 3),
+    // Apple: the same chip name comes with different GPU core counts and memory bandwidth.
+    gpuCores: Math.round(num(hw.gpu.cores)),
+    // A laptop on battery runs slower; without this its numbers look like a weaker computer.
+    onBattery: typeof battery === "boolean" ? battery : null
+  };
+}
+function offloadOf(hw, fit) {
+  if (hw.gpu.kind === "apple") return "full";
+  if (!hasCard(hw)) return "cpu";
+  return fit.level === "slow" || fit.split ? "partial" : "full";
+}
+function sharePayload({ installId, pluginVersion, hw, battery, model, sha, fit, build, bench, failure }) {
+  return {
+    // A result measured before an update is sent as what it is: it has no power reading, and must not count as one that has.
+    v: bench?.v >= 2 && bench.v < BENCH_VERSION ? bench.v : BENCH_VERSION,
+    installId: label(installId, 40),
+    plugin: label(pluginVersion, 20),
+    engineBuild: num(build),
+    backend: label(hw.backend, 10),
+    computer: computerInfo(hw, battery),
+    // sha256: the weights that were actually measured, recorded at measuring time. repo and file let the website match
+    // the model to its own list.
+    model: {
+      id: label(model.id, 64),
+      repo: label(model.repo, 100),
+      file: label(String(model.files[0].path).split("/").pop(), 120),
+      quant: label(model.quant, 20),
+      sha256: /^[0-9a-f]{64}$/.test(sha || "") ? sha : model.files[0].sha256,
+      context: num(fit.context),
+      fit: label(fit.level, 10),
+      offload: offloadOf(hw, fit)
+    },
+    result: bench ? {
+      ok: true,
+      loadMs: num(bench.loadMs),
+      promptTokens: num(bench.promptTokens),
+      promptPerSec: num(bench.promptPerSec),
+      genTokens: num(bench.genTokens),
+      genPerSec: num(bench.genPerSec),
+      charsPerSec: num(bench.charsPerSec),
+      longPromptTokens: num(bench.longPromptTokens),
+      longPromptPerSec: num(bench.longPromptPerSec),
+      longFirstTokenMs: num(bench.longFirstTokenMs),
+      rssMB: num(bench.rssMB),
+      vramUsedMB: num(bench.vramUsedMB),
+      gpuPowerW: num(bench.gpuPowerW),
+      gpuTempC: num(bench.gpuTempC)
+    } : { ok: false, failure: FAILURE_KINDS.includes(failure.kind) ? failure.kind : "other" }
+  };
+}
+var newInstallId = () => randomUUID2();
+async function accepted(res) {
+  if (!res.ok || !String(res.headers?.get?.("content-type") || "").includes("json")) return false;
+  try {
+    return (await res.json())?.ok === true;
+  } catch {
+    return false;
+  }
+}
+async function share(payload, { url = SHARE_URL, signal, fetchImpl = fetch } = {}) {
+  try {
+    const res = await fetchImpl(url || SHARE_URL, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(payload),
+      redirect: "error",
+      signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(8e3)]) : AbortSignal.timeout(8e3)
+    });
+    return await accepted(res);
+  } catch {
+    return false;
+  }
+}
+
+// src/events.js
+var EVENT_URL = "https://bdmx.ai/api/local-model/event";
+var TIMEOUT_MS2 = 5e3;
+async function eventFields(desk, ev, modelId, kind = "", now = Date.now()) {
+  const hw = await detectHardware();
+  return {
+    id: await monthlyId(desk, now),
+    v: CURRENT,
+    os: process.platform,
+    arch: process.arch,
+    backend: hw.backend || "",
+    // 'card' is an AMD or Intel card with memory of its own; 'other' one we run on the CPU.
+    gpu: hw.gpu.kind === "other" && hasCard(hw) ? "card" : hw.gpu.kind,
+    ev,
+    model: String(modelId).slice(0, 80),
+    kind: ev === "start_failed" ? kind || failureKind("") : ""
+  };
+}
+async function noteEvent(desk, ev, modelId, kind = "", { url = EVENT_URL, fetchImpl = fetch, now = Date.now() } = {}) {
+  try {
+    if (!desk.events || desk.closing || (await desk.store.read()).checkUpdates === false) return false;
+    const fields = await eventFields(desk, ev, modelId, kind, now);
+    if (desk.closing || (await desk.store.read()).checkUpdates === false) return false;
+    const res = await fetchImpl(`${url}?${new URLSearchParams(fields)}`, { headers: channelHeader("dsh"), signal: AbortSignal.timeout(TIMEOUT_MS2), redirect: "error" });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+var noteStartFailure = (desk, modelId, err) => noteEvent(desk, "start_failed", modelId, failureKind(err?.message));
+async function noteOverflow(desk, { modelId, promptTokens, context }, opts = {}) {
+  const at = opts.now ?? Date.now();
+  try {
+    await desk.store.update({ overflow: { at, modelId, promptTokens, context } });
+  } catch {
+  }
+  const key = `${modelId}|${new Date(at).toISOString().slice(0, 10)}`;
+  if (desk.overflowCounted === key) return false;
+  desk.overflowCounted = key;
+  return noteEvent(desk, "overflow", modelId, "", opts);
+}
+
+// src/memory.js
+import { execFile } from "node:child_process";
+import { freemem, totalmem as totalmem2 } from "node:os";
+var MEM_SLACK = 2 * GiB;
+var sysctl = (name) => new Promise((resolve2) => execFile("sysctl", ["-n", name], { timeout: 3e3 }, (err, out) => resolve2(err ? "" : String(out).trim())));
+async function availableBytes({ platform: platform2 = process.platform, read = sysctl } = {}) {
+  if (platform2 !== "darwin") return freemem();
+  const level2 = Number(await read("kern.memorystatus_level"));
+  return level2 > 0 && level2 <= 100 ? totalmem2() * level2 / 100 : null;
+}
+function ramNeed(fit, hw) {
+  if (!fit || fit.level === "no") return 0;
+  const shared = hw?.gpu?.kind === "apple" || hw?.gpu?.unified || !hasCard(hw);
+  return shared ? fit.needBytes : Math.max(0, fit.needBytes - budgets(hw).fast);
+}
+var PROMPT_CACHE_MAX_MIB = 8192;
+var PROMPT_CACHE_MIN_MIB = 512;
+function promptCacheMiB(fit, hw) {
+  const ram = hw?.ramBytes || 0;
+  if (!fit || fit.level === "no" || !ram) return 0;
+  const shared = hw?.gpu?.kind === "apple" || hw?.gpu?.unified || !hasCard(hw);
+  const room = (shared ? ram - systemReserve(ram) : budgets(hw).spill) - ramNeed(fit, hw);
+  return Math.max(PROMPT_CACHE_MIN_MIB, Math.min(PROMPT_CACHE_MAX_MIB, Math.floor(room / (1024 * 1024))));
+}
+function ramShortage(fit, hw, availBytes) {
+  const planned = ramNeed(fit, hw);
+  if (!(planned > 0) || !(availBytes > 0)) return null;
+  const short = planned - availBytes;
+  if (!(short > MEM_SLACK)) return null;
+  const total = hw.ramBytes || 0;
+  return { kind: "ram", usedBytes: Math.round(Math.max(0, total - availBytes)), freeBytes: Math.round(availBytes), plannedBytes: Math.round(planned), shortBytes: Math.round(short) };
+}
+var COMMIT_PS = 'Get-CimInstance Win32_PerfRawData_PerfOS_Memory | ForEach-Object { "$($_.CommitLimit)|$($_.CommittedBytes)" }';
+async function commitFreeBytes({ platform: platform2 = process.platform, run = runCapture } = {}) {
+  if (platform2 !== "win32") return null;
+  const r = await run("powershell", ["-NoProfile", "-Command", COMMIT_PS], { timeout: 15e3 });
+  const m = /^(\d+)\|(\d+)\s*$/m.exec(r.code === 0 ? r.stdout : "");
+  return m && Number(m[1]) > 0 ? Math.max(0, Number(m[1]) - Number(m[2])) : null;
+}
+function commitNeed(model, fit, hw) {
+  if (!fit || fit.level === "no") return 0;
+  return hasCard(hw) ? ramNeed(fit, hw) : Math.max(0, fit.needBytes - (model?.residentBytes || 0));
+}
+function commitShortage(model, fit, hw, freeBytes) {
+  const planned = commitNeed(model, fit, hw);
+  if (!(planned > 0) || !(freeBytes >= 0) || freeBytes === null || planned <= freeBytes) return null;
+  return { kind: "commit", usedBytes: 0, freeBytes: Math.round(freeBytes), plannedBytes: Math.round(planned), shortBytes: Math.round(planned - freeBytes) };
+}
+async function startShortage(desk, id, { detect = detectHardware, avail = availableBytes, commit = commitFreeBytes } = {}) {
+  try {
+    const model = desk.lib.model(id);
+    desk.assertSupported(model);
+    const hw = await detect();
+    const wanted = (await desk.store.read()).context;
+    const fit = fitModel(model, hw, wanted, desk.contexts);
+    const running = desk.server.status();
+    const old = running.running && running.rest !== "resting" ? desk.lib.model(running.modelId) : null;
+    const oldFit = old && fitModel(old, hw, running.context);
+    const free = await avail();
+    const ram = free === null ? null : ramShortage(fit, hw, free + (old ? ramNeed(oldFit, hw) : 0));
+    if (ram) return ram;
+    const promised = await commit();
+    return promised === null ? null : commitShortage(model, fit, hw, promised + (old ? commitNeed(old, oldFit, hw) : 0));
+  } catch {
+    return null;
+  }
+}
+
+// src/jobs.js
+import { randomUUID as randomUUID3 } from "node:crypto";
+var KEEP_FINISHED = 20;
+var isRunningJob = (job) => job?.status === "running";
+var Jobs = class {
+  constructor() {
+    this.jobs = /* @__PURE__ */ new Map();
+    this.controllers = /* @__PURE__ */ new Map();
+  }
+  /**
+   * Start a job unless one with the same key is already running.
+   * @param {{key:string, kind:string, label:string, target?:string, autoStart?:boolean, via?:string}} meta
+   * @param {(job:any, signal:AbortSignal) => Promise<string|void>} run resolves with an optional final message
+   */
+  start(meta, run) {
+    const existing2 = this.active(meta.key);
+    if (existing2) return existing2;
+    const job = {
+      id: randomUUID3(),
+      key: meta.key,
+      kind: meta.kind,
+      label: meta.label,
+      target: meta.target || "",
+      // autoStart: the model starts by itself when this job is done. linking: the server is up and DSH is being told.
+      // via: the way the user picked for a download, so a retry takes the same one. waiting: for the user, not at work.
+      // arrived: the file the user fetches is here and being checked, so the page need not say how to fetch it any more.
+      autoStart: Boolean(meta.autoStart),
+      linking: false,
+      via: meta.via || "",
+      waiting: false,
+      arrived: false,
+      status: "running",
+      message: "\u51C6\u5907\u4E2D",
+      done: 0,
+      total: 0,
+      speed: 0,
+      error: "",
+      startedAt: Date.now(),
+      endedAt: 0
+    };
+    const controller = new AbortController();
+    this.jobs.set(job.id, job);
+    this.controllers.set(job.id, controller);
+    Promise.resolve().then(() => run(job, controller.signal)).then((msg) => {
+      job.status = "done";
+      job.message = msg || "\u5B8C\u6210";
+    }).catch((err) => {
+      if (controller.signal.aborted) {
+        job.status = "cancelled";
+        job.message = "\u5DF2\u53D6\u6D88";
+      } else {
+        job.status = "error";
+        job.error = err?.message || String(err);
+      }
+    }).finally(() => {
+      job.endedAt = Date.now();
+      this.controllers.delete(job.id);
+      this.prune();
+    });
+    return job;
+  }
+  active(key) {
+    for (const job of this.jobs.values()) if (job.key === key && job.status === "running") return job;
+    return null;
+  }
+  /** byUser: the person pressed cancel, as opposed to DSH closing; a cancelled download is then not resumed. */
+  cancel(id, { byUser = false } = {}) {
+    const c = this.controllers.get(id);
+    if (!c) return false;
+    if (byUser) this.jobs.get(id).userCancelled = true;
+    c.abort();
+    return true;
+  }
+  stopAll() {
+    for (const c of this.controllers.values()) c.abort();
+  }
+  list() {
+    return [...this.jobs.values()].sort((a, b) => b.startedAt - a.startedAt);
+  }
+  prune() {
+    const finished = this.list().filter((j) => j.status !== "running");
+    for (const j of finished.slice(KEEP_FINISHED)) this.jobs.delete(j.id);
+  }
+};
+
+// src/library.js
+import { existsSync as existsSync4, readFileSync as readFileSync3 } from "node:fs";
+import { readdir as readdir2, readFile as readFile3, rm as rm3, stat as stat5, writeFile as writeFile3 } from "node:fs/promises";
+import { basename as basename2, join as join4 } from "node:path";
+
 // src/download.js
 import { createHash } from "node:crypto";
 import { createReadStream, createWriteStream, existsSync as existsSync2 } from "node:fs";
@@ -134,19 +851,18 @@ import { pipeline } from "node:stream/promises";
 var STALL_MS = 6e4;
 var SLOW = { windowMs: 3e4, minBytes: 3e4 * 256 };
 var ROUNDS = 3;
-function modelSources(repo, path, revision = "master", source = "modelscope", own = []) {
+function modelSources(repo, path, revision = "master", source = "modelscope", hfRevision = "main") {
   const p = path.split("/").map(encodeURIComponent).join("/");
   if (source === "hf") {
     return [
-      ...own.map((base) => ({ own: true, name: `\u4F60\u7684\u4E0B\u8F7D\u6E90 ${new URL(base).host}`, url: `${base}/${repo}/resolve/${revision}/${p}` })),
       { name: "HF \u955C\u50CF", url: `https://hf-mirror.com/${repo}/resolve/${revision}/${p}` },
       { name: "Hugging Face", url: `https://huggingface.co/${repo}/resolve/${revision}/${p}` }
     ];
   }
   return [
     { name: "\u9B54\u642D", url: `https://modelscope.cn/models/${repo}/resolve/${revision}/${p}` },
-    { name: "HF \u955C\u50CF", url: `https://hf-mirror.com/${repo}/resolve/main/${p}` },
-    { name: "Hugging Face", url: `https://huggingface.co/${repo}/resolve/main/${p}` }
+    { name: "HF \u955C\u50CF", url: `https://hf-mirror.com/${repo}/resolve/${hfRevision}/${p}` },
+    { name: "Hugging Face", url: `https://huggingface.co/${repo}/resolve/${hfRevision}/${p}` }
   ];
 }
 function blobPath(blobsDir, sha256) {
@@ -366,733 +1082,6 @@ async function adoptFile(file, { blobsDir, sha256s, size, signal, onBytes, onCop
   signal?.throwIfAborted();
   return digest;
 }
-function parseSources(list) {
-  const bad = (msg) => Object.assign(new Error(msg), { status: 400 });
-  if (!Array.isArray(list)) throw bad("\u4E0B\u8F7D\u6E90\u683C\u5F0F\u4E0D\u5BF9");
-  const out = [];
-  for (const raw of list) {
-    const text2 = String(raw || "").trim();
-    if (!text2) continue;
-    let u;
-    try {
-      u = new URL(text2);
-    } catch {
-      throw bad(`\u4E0D\u662F\u6709\u6548\u7684\u7F51\u5740\uFF1A${text2}`);
-    }
-    if (u.protocol !== "https:" && u.protocol !== "http:") throw bad("\u4E0B\u8F7D\u6E90\u8981\u4EE5 https:// \u6216 http:// \u5F00\u5934");
-    if (u.username || u.password || u.search || u.hash) throw bad("\u4E0B\u8F7D\u6E90\u91CC\u4E0D\u8981\u5E26\u8D26\u53F7\u5BC6\u7801\u6216\u95EE\u53F7\u540E\u9762\u7684\u53C2\u6570");
-    out.push(u.origin + u.pathname.replace(/\/+$/, ""));
-  }
-  if (out.length > 3) throw bad("\u6700\u591A\u586B 3 \u4E2A\u4E0B\u8F7D\u6E90");
-  return [...new Set(out)];
-}
-
-// src/bench.js
-import { randomUUID } from "node:crypto";
-import { readFileSync } from "node:fs";
-
-// src/fit.js
-var CONTEXTS = [131072, 65536, 32768];
-var ROOMY_SHARE = 0.6;
-var LEVEL_ORDER = { smooth: 3, ok: 2, slow: 1, no: 0 };
-var LEVEL_LABEL = { smooth: "\u6D41\u7545", ok: "\u80FD\u8DD1", slow: "\u80FD\u8DD1\u4F46\u6162", no: "\u8DD1\u4E0D\u52A8" };
-function estimateBytes(model, context) {
-  const resident = model.residentBytes;
-  const kv = model.kvBytesPerToken * context;
-  const overhead = 0.8 * GiB + 0.04 * resident;
-  return resident + kv + (model.fixedStateBytes || 0) + overhead;
-}
-var hasCard = (hw) => hw?.gpu?.kind === "nvidia" || hw?.gpu?.kind === "other" && hw.gpu.vramBytes > 0;
-function budgets(hw) {
-  const ram = hw.ramBytes;
-  const reserve = systemReserve(ram);
-  if (hw.gpu.kind === "apple") {
-    const gpuLimit = ram * (ram > 36 * GiB ? 0.75 : 0.67);
-    return { kind: "apple", fast: Math.min(gpuLimit, ram - reserve), spill: 0 };
-  }
-  if (hw.gpu.kind === "nvidia" && hw.gpu.unified) {
-    return { kind: "unified", fast: Math.min(ram * 0.93, ram - reserve), spill: 0 };
-  }
-  if (hasCard(hw)) {
-    return { kind: hw.gpu.kind === "nvidia" ? "nvidia" : "card", fast: Math.max(0, hw.gpu.vramBytes - 0.8 * GiB), spill: Math.max(0, ram - reserve - 2 * GiB) * 0.8 };
-  }
-  return { kind: "cpu", fast: 0, spill: Math.max(0, ram - reserve) };
-}
-function systemReserve(ram) {
-  return Math.min(6 * GiB, Math.max(3 * GiB, ram * 0.25));
-}
-var SPARSE_SPILL = 1.85 * GiB;
-function level(needBytes, b, sparse = false) {
-  if (b.fast > 0) {
-    if (needBytes <= b.fast * 0.85) return "smooth";
-    if (needBytes <= b.fast) return "ok";
-    if (sparse && b.kind === "nvidia" && needBytes <= Math.min(b.fast + SPARSE_SPILL, b.fast + b.spill)) return "ok";
-  }
-  if (needBytes <= b.fast + b.spill) return "slow";
-  return "no";
-}
-var gb = (bytes) => Math.round(bytes / GiB * 10) / 10;
-function fitModel(model, hw, wanted = 0, allowed2 = CONTEXTS) {
-  const b = budgets(hw);
-  const max = model.contextMax || 131072;
-  const usable = allowed2.filter((c) => c <= max);
-  if (!usable.length) {
-    const reason2 = `\u8FD9\u4E2A\u6A21\u578B\u6700\u591A\u53EA\u80FD\u8BB0\u4F4F ${Math.round(max / 1024)}K\uFF0C\u8FD9\u91CC\u81F3\u5C11\u8981 ${Math.round(allowed2[allowed2.length - 1] / 1024)}K`;
-    return { level: "no", label: LEVEL_LABEL.no, context: 0, split: false, needBytes: 0, budgetBytes: 0, reason: reason2 };
-  }
-  const contexts = usable.includes(wanted) ? [wanted] : usable.filter((c) => c <= 65536 || estimateBytes(model, c) <= b.fast * ROOMY_SHARE);
-  const floor = contexts[contexts.length - 1];
-  const sparse = Boolean(model.sparse);
-  const best = level(estimateBytes(model, floor), b, sparse);
-  const whole = estimateBytes(model, floor) <= b.fast;
-  const context = contexts.find((c) => level(estimateBytes(model, c), b, sparse) === best && (!whole || estimateBytes(model, c) <= b.fast)) ?? floor;
-  const need = estimateBytes(model, context);
-  const split = b.fast > 0 && b.spill > 0 && best !== "no" && need > b.fast;
-  const available = b.fast + (split ? b.spill : 0);
-  const reason = best === "no" ? `${contexts.length === 1 && contexts[0] === wanted ? `\u5BF9\u8BDD\u957F\u5EA6\u56FA\u5B9A\u6210 ${wanted / 1024}K \u65F6\u9700\u8981\u7EA6` : "\u81F3\u5C11\u9700\u8981\u7EA6"} ${gb(estimateBytes(model, floor))}G\uFF0C\u8FD9\u53F0\u7535\u8111\u6700\u591A\u80FD\u7ED9\u6A21\u578B\u7EA6 ${gb(b.fast + b.spill)}G` : `\u9700\u8981\u7EA6 ${gb(need)}G\uFF0C\u8FD9\u53F0\u7535\u8111\u80FD\u7ED9\u6A21\u578B\u7EA6 ${gb(available)}G`;
-  return { level: best, label: LEVEL_LABEL[best], context, split, needBytes: Math.round(need), budgetBytes: Math.round(b.fast + (split || best === "slow" || best === "no" ? b.spill : 0)), reason };
-}
-var VRAM_SLACK = 2 * GiB;
-function vramShortage(fit, hw, usedBytes) {
-  if (hw?.gpu?.kind !== "nvidia" || !(usedBytes > 0)) return null;
-  const b = budgets(hw);
-  const planned = Math.min(fit.needBytes, b.fast);
-  const free = Math.max(0, hw.gpu.vramBytes - usedBytes);
-  const short = planned - free;
-  if (!(short > VRAM_SLACK)) return null;
-  return { usedBytes: Math.round(usedBytes), freeBytes: Math.round(free), plannedBytes: Math.round(planned), shortBytes: Math.round(short) };
-}
-function rankCatalog(models, hw, fitsDisk = () => true, wanted = 0, contexts = CONTEXTS) {
-  const rows = models.map((m) => ({ ...m, fit: fitModel(m, hw, wanted, contexts) }));
-  const pickAmong = (usable, uncensored, chatOnly) => {
-    for (const lv of ["smooth", "ok", "slow"]) {
-      const pool = rows.filter((r) => r.fit.level === lv && Boolean(r.uncensored) === uncensored && Boolean(r.chatOnly) === chatOnly && !r.unavailable && usable(r));
-      if (!pool.length) continue;
-      return lv === "slow" ? pool.reduce((a, c) => c.fit.needBytes < a.fit.needBytes ? c : a).id : pool.reduce((a, c) => c.rank > a.rank ? c : a).id;
-    }
-    return null;
-  };
-  const pick = (usable, uncensored = false) => pickAmong(usable, uncensored, false) ?? pickAmong(usable, uncensored, true);
-  const ideal = pick(() => true);
-  const recommended = pick(fitsDisk);
-  const recommendedUncensored = pick(fitsDisk, true);
-  rows.sort((a, c) => LEVEL_ORDER[c.fit.level] - LEVEL_ORDER[a.fit.level] || c.rank - a.rank);
-  return { rows, recommended, ideal, recommendedUncensored };
-}
-
-// src/bench.js
-var SHARE_URL = "https://bdmx.ai/api/local-model/bench";
-var BENCH_VERSION = 3;
-var text = (name) => readFileSync(new URL(`../catalog/${name}`, import.meta.url), "utf8").trim();
-var BENCH_PROMPT = `${text("bench-short.txt")}
-
-\u8BF7\u628A\u4E0A\u9762\u7684\u5185\u5BB9\u6539\u5199\u6210\u4E00\u7BC7 600 \u5B57\u5DE6\u53F3\u7684\u79D1\u666E\u77ED\u6587\uFF0C\u76F4\u63A5\u5199\u6B63\u6587\u3002`;
-var LONG_PROMPT = `${text("bench-long.txt")}
-
-\u7528\u4E09\u53E5\u8BDD\u6982\u62EC\u4E0A\u9762\u7684\u5185\u5BB9\u3002`;
-var MAX_TOKENS = 200;
-var LONG_LIMIT_SEC = 180;
-var round1 = (n) => Math.round(n * 10) / 10;
-async function ask({ port, apiKey, modelId, signal, fetchImpl }, content, maxTokens) {
-  const started = Date.now();
-  const res = await fetchImpl(`http://127.0.0.1:${port}/v1/chat/completions`, {
-    method: "POST",
-    headers: { "content-type": "application/json", authorization: `Bearer ${apiKey}` },
-    // cache_prompt off: a second run must read the text again, not reuse the first run's work. Thinking off whatever
-    // the user chose, so every computer writes the same kind of answer.
-    body: JSON.stringify({ model: modelId, messages: [{ role: "user", content }], max_tokens: maxTokens, temperature: 0, stream: false, cache_prompt: false, chat_template_kwargs: { enable_thinking: false } }),
-    signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(10 * 6e4)]) : AbortSignal.timeout(10 * 6e4)
-  });
-  if (!res.ok) throw new Error(`\u6D4B\u901F\u6CA1\u6709\u6210\u529F\uFF08HTTP ${res.status}\uFF09`);
-  const data = await res.json();
-  return { data, wallMs: Date.now() - started };
-}
-async function runBench({ port, apiKey, modelId, signal, fetchImpl = fetch }) {
-  const opts = { port, apiKey, modelId, signal, fetchImpl };
-  const { data, wallMs } = await ask(opts, BENCH_PROMPT, MAX_TOKENS);
-  const text2 = String(data.choices?.[0]?.message?.content || "");
-  const t = data.timings || {};
-  const promptTokens = t.prompt_n ?? data.usage?.prompt_tokens ?? 0;
-  const genTokens = t.predicted_n ?? data.usage?.completion_tokens ?? 0;
-  const genMs = t.predicted_ms ?? wallMs;
-  if (!genTokens || !genMs) throw new Error("\u6D4B\u901F\u6CA1\u6709\u62FF\u5230\u7ED3\u679C");
-  const promptPerSec = t.prompt_ms ? round1(promptTokens / (t.prompt_ms / 1e3)) : 0;
-  const out = {
-    promptTokens,
-    promptPerSec,
-    genTokens,
-    genPerSec: round1(genTokens / (genMs / 1e3)),
-    charsPerSec: round1(text2.length / (genMs / 1e3)),
-    longPromptTokens: 0,
-    longPromptPerSec: 0,
-    longFirstTokenMs: 0
-  };
-  if (promptPerSec > 0 && 7300 / promptPerSec <= LONG_LIMIT_SEC) {
-    try {
-      const long = await ask(opts, LONG_PROMPT, 8);
-      const lt = long.data.timings || {};
-      if (lt.prompt_n && lt.prompt_ms) {
-        out.longPromptTokens = lt.prompt_n;
-        out.longPromptPerSec = round1(lt.prompt_n / (lt.prompt_ms / 1e3));
-        out.longFirstTokenMs = Math.round(lt.prompt_ms);
-      }
-    } catch (err) {
-      if (signal?.aborted) throw err;
-    }
-  }
-  return out;
-}
-function failureKind(message) {
-  const m = String(message || "");
-  if (m.includes("\u5185\u5B58\u4E0D\u591F")) return "out_of_memory";
-  if (m.includes("VC++")) return "missing_runtime";
-  if (m.includes("\u7AEF\u53E3")) return "port";
-  if (m.includes("\u8D85\u8FC7 10 \u5206\u949F")) return "load_timeout";
-  if (m.includes("\u610F\u5916\u5173\u6389") || m.includes("\u9000\u51FA\u4E86")) return "crashed";
-  return "other";
-}
-var FAILURE_KINDS = ["out_of_memory", "missing_runtime", "port", "load_timeout", "crashed", "other"];
-var label = (v, max = 80) => String(v ?? "").replace(/[^\P{C}]/gu, " ").trim().slice(0, max);
-var num = (v) => Number.isFinite(v) && v >= 0 ? v : 0;
-function computerInfo(hw, battery = null) {
-  return {
-    os: label(hw.os, 20),
-    arch: label(hw.arch, 20),
-    cpu: label(hw.cpu),
-    ramGB: Math.round(num(hw.ramBytes) / 1024 ** 3),
-    // Windows: memory generation, speed and module count. What spills off the card runs at the speed of system memory.
-    ramType: label(hw.ram?.type, 10),
-    ramMHz: Math.round(num(hw.ram?.mhz)),
-    ramSticks: Math.round(num(hw.ram?.sticks)),
-    gpuKind: label(hw.gpu.kind, 20),
-    gpu: label(hw.gpu.name),
-    vramGB: Math.round(num(hw.gpu.vramBytes) / 1024 ** 3),
-    // Apple: the same chip name comes with different GPU core counts and memory bandwidth.
-    gpuCores: Math.round(num(hw.gpu.cores)),
-    // A laptop on battery runs slower; without this its numbers look like a weaker computer.
-    onBattery: typeof battery === "boolean" ? battery : null
-  };
-}
-function offloadOf(hw, fit) {
-  if (hw.gpu.kind === "apple") return "full";
-  if (!hasCard(hw)) return "cpu";
-  return fit.level === "slow" || fit.split ? "partial" : "full";
-}
-function sharePayload({ installId, pluginVersion, hw, battery, model, sha, fit, build, bench, failure }) {
-  return {
-    // A result measured before an update is sent as what it is: it has no power reading, and must not count as one that has.
-    v: bench?.v >= 2 && bench.v < BENCH_VERSION ? bench.v : BENCH_VERSION,
-    installId: label(installId, 40),
-    plugin: label(pluginVersion, 20),
-    engineBuild: num(build),
-    backend: label(hw.backend, 10),
-    computer: computerInfo(hw, battery),
-    // sha256: the weights that were actually measured, recorded at measuring time. repo and file let the website match
-    // the model to its own list.
-    model: {
-      id: label(model.id, 64),
-      repo: label(model.repo, 100),
-      file: label(String(model.files[0].path).split("/").pop(), 120),
-      quant: label(model.quant, 20),
-      sha256: /^[0-9a-f]{64}$/.test(sha || "") ? sha : model.files[0].sha256,
-      context: num(fit.context),
-      fit: label(fit.level, 10),
-      offload: offloadOf(hw, fit)
-    },
-    result: bench ? {
-      ok: true,
-      loadMs: num(bench.loadMs),
-      promptTokens: num(bench.promptTokens),
-      promptPerSec: num(bench.promptPerSec),
-      genTokens: num(bench.genTokens),
-      genPerSec: num(bench.genPerSec),
-      charsPerSec: num(bench.charsPerSec),
-      longPromptTokens: num(bench.longPromptTokens),
-      longPromptPerSec: num(bench.longPromptPerSec),
-      longFirstTokenMs: num(bench.longFirstTokenMs),
-      rssMB: num(bench.rssMB),
-      vramUsedMB: num(bench.vramUsedMB),
-      gpuPowerW: num(bench.gpuPowerW),
-      gpuTempC: num(bench.gpuTempC)
-    } : { ok: false, failure: FAILURE_KINDS.includes(failure.kind) ? failure.kind : "other" }
-  };
-}
-var newInstallId = () => randomUUID();
-async function accepted(res) {
-  if (!res.ok || !String(res.headers?.get?.("content-type") || "").includes("json")) return false;
-  try {
-    return (await res.json())?.ok === true;
-  } catch {
-    return false;
-  }
-}
-async function share(payload, { url = SHARE_URL, signal, fetchImpl = fetch } = {}) {
-  try {
-    const res = await fetchImpl(url || SHARE_URL, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify(payload),
-      redirect: "error",
-      signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(8e3)]) : AbortSignal.timeout(8e3)
-    });
-    return await accepted(res);
-  } catch {
-    return false;
-  }
-}
-
-// src/hardware.js
-import { cpus, platform, totalmem } from "node:os";
-var TTL = 10 * 6e4;
-var cached = null;
-function parseNvidiaSmi(text2) {
-  const gpus = [];
-  for (const line of String(text2).split(/\r?\n/)) {
-    const m = /^(.+?),\s*(\d+)\s*$/.exec(line.trim());
-    if (m) gpus.push({ name: m[1].trim(), vramBytes: Number(m[2]) * 1024 * 1024 });
-    else if (/^(.+?),\s*\[N\/A\]\s*$/i.test(line.trim())) gpus.push({ name: line.trim().replace(/,\s*\[N\/A\]\s*$/i, "").trim(), vramBytes: 0, unified: true });
-  }
-  return gpus;
-}
-async function nvidia() {
-  const sysRoot = process.env.SystemRoot || process.env.windir || "C:\\Windows";
-  const candidates = isWin ? ["nvidia-smi", `${sysRoot}\\System32\\nvidia-smi.exe`] : ["nvidia-smi"];
-  for (const cmd of candidates) {
-    const r = await runCapture(cmd, ["--query-gpu=name,memory.total", "--format=csv,noheader,nounits"], { timeout: 1e4 });
-    if (r.code === 0) {
-      const gpus = parseNvidiaSmi(r.stdout);
-      if (gpus.length) return gpus;
-    }
-  }
-  return [];
-}
-async function macChip() {
-  const r = await runCapture("sysctl", ["-n", "machdep.cpu.brand_string"]);
-  return r.code === 0 ? r.stdout.trim() : cpus()[0]?.model || "Mac";
-}
-async function appleGpuCores() {
-  const r = await runCapture("ioreg", ["-rc", "AGXAccelerator", "-d1"], { timeout: 5e3 });
-  const m = /"gpu-core-count"\s*=\s*(\d+)/.exec(r.stdout || "");
-  return m ? Number(m[1]) : 0;
-}
-async function onBattery() {
-  if (isMac) {
-    const r = await runCapture("pmset", ["-g", "batt"], { timeout: 5e3 });
-    return r.code !== 0 ? null : r.stdout.includes("'Battery Power'") ? true : r.stdout.includes("'AC Power'") ? false : null;
-  }
-  if (isWin) {
-    const r = await runCapture("powershell", ["-NoProfile", "-Command", "(Get-CimInstance Win32_Battery | Select-Object -First 1 -ExpandProperty BatteryStatus)"], { timeout: 15e3 });
-    const v = r.code === 0 ? r.stdout.trim() : "";
-    return v === "" ? null : v === "1";
-  }
-  return null;
-}
-async function memoryInUse(pid) {
-  let rssMB = 0;
-  if (isWin) {
-    const r = await runCapture("powershell", ["-NoProfile", "-Command", `(Get-Process -Id ${Number(pid)}).WorkingSet64`], { timeout: 15e3 });
-    rssMB = Math.round(Number(r.stdout.trim()) / 1024 ** 2) || 0;
-  } else {
-    const r = await runCapture("ps", ["-o", "rss=", "-p", String(Number(pid))], { timeout: 5e3 });
-    rssMB = Math.round(Number(r.stdout.trim()) / 1024) || 0;
-  }
-  return { rssMB, vramUsedMB: await vramUsedMB() };
-}
-function parseVramUsed(text2) {
-  let best = null;
-  for (const line of String(text2).split(/\r?\n/)) {
-    const m = /^\s*(\d+)\s*,\s*(\d+)\s*$/.exec(line);
-    if (m && (!best || Number(m[1]) > best.total)) best = { total: Number(m[1]), used: Number(m[2]) };
-  }
-  return best ? best.used : 0;
-}
-async function vramUsedMB() {
-  if (isMac) return 0;
-  const sysRoot = process.env.SystemRoot || process.env.windir || "C:\\Windows";
-  for (const cmd of isWin ? ["nvidia-smi", `${sysRoot}\\System32\\nvidia-smi.exe`] : ["nvidia-smi"]) {
-    const r = await runCapture(cmd, ["--query-gpu=memory.total,memory.used", "--format=csv,noheader,nounits"], { timeout: 1e4 });
-    if (r.code === 0) return parseVramUsed(r.stdout);
-  }
-  return 0;
-}
-function parseGpuDraw(text2) {
-  let best = null;
-  for (const line of String(text2).split(/\r?\n/)) {
-    const m = /^\s*([^,]+?)\s*,\s*([^,]+?)\s*,\s*([^,]+?)\s*$/.exec(line);
-    if (m && /^(\d+|\[N\/A\])$/i.test(m[1]) && (!best || (Number(m[1]) || 0) > best.total)) best = { total: Number(m[1]) || 0, powerW: Number(m[2]) || 0, tempC: Number(m[3]) || 0 };
-  }
-  return best ? { powerW: Math.round(best.powerW), tempC: Math.round(best.tempC) } : { powerW: 0, tempC: 0 };
-}
-async function gpuDraw() {
-  if (isMac) return { powerW: 0, tempC: 0 };
-  const sysRoot = process.env.SystemRoot || process.env.windir || "C:\\Windows";
-  for (const cmd of isWin ? ["nvidia-smi", `${sysRoot}\\System32\\nvidia-smi.exe`] : ["nvidia-smi"]) {
-    const r = await runCapture(cmd, ["--query-gpu=memory.total,power.draw,temperature.gpu", "--format=csv,noheader,nounits"], { timeout: 1e4 });
-    if (r.code === 0) return parseGpuDraw(r.stdout);
-  }
-  return { powerW: 0, tempC: 0 };
-}
-var VIRTUAL = /parsec|virtual|basic (display|render)|remote|mirror|indirect|idd|displaylink|citrix|vmware|hyper-v|qxl|teamviewer|todesk|sunlogin|oray|spacedesk|anydesk|gameviewer|rdp/i;
-var MIN_CARD_BYTES = 3 * 1024 ** 3;
-var INTEGRATED = /radeon(\(tm\))?\s+(graphics|vega|\d{3}m\b)|intel(?!.*\barc(\(tm\))?\s+(pro\s+)?[ab]\d{2,3})/i;
-var isCard = (a) => Boolean(a) && a.vramBytes >= MIN_CARD_BYTES && !INTEGRATED.test(a.name);
-function pickAdapter(text2) {
-  let best = null;
-  for (const line of String(text2).split(/\r?\n/)) {
-    const m = /^(.+?)\|(\d*)\s*$/.exec(line.trim());
-    if (!m || VIRTUAL.test(m[1])) continue;
-    const a = { name: m[1].trim(), vramBytes: Number(m[2]) || 0 };
-    if (!best || a.vramBytes > best.vramBytes) best = a;
-  }
-  return best;
-}
-var ADAPTERS_PS = [
-  "$mem = @{}",
-  "Get-ChildItem 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Class\\{4d36e968-e325-11ce-bfc1-08002be10318}' -ErrorAction SilentlyContinue | ForEach-Object {",
-  "  $p = Get-ItemProperty $_.PSPath -ErrorAction SilentlyContinue; $d = [string]$p.DriverDesc; $v = $p.'HardwareInformation.qwMemorySize'; $m = [uint64]0",
-  "  try { if ($v -is [byte[]]) { $m = [BitConverter]::ToUInt64($v, 0) } elseif ($v) { $m = [uint64]$v } } catch {}",
-  "  if ($d -and $m -gt [uint64]$mem[$d]) { $mem[$d] = $m }",
-  "}",
-  'Get-CimInstance Win32_VideoController | ForEach-Object { "$($_.Name)|$([uint64]$mem[[string]$_.Name])" }'
-].join("\n");
-async function otherGpu() {
-  if (!isWin) return null;
-  const r = await runCapture("powershell", ["-NoProfile", "-Command", ADAPTERS_PS], { timeout: 2e4 });
-  if (r.code === 0 && r.stdout.trim()) return pickAdapter(r.stdout);
-  const names = await runCapture("powershell", ["-NoProfile", "-Command", '(Get-CimInstance Win32_VideoController | ForEach-Object { "$($_.Name)|" })'], { timeout: 15e3 });
-  return names.code === 0 ? pickAdapter(names.stdout) : null;
-}
-var RAM_TYPES = { 24: "DDR3", 26: "DDR4", 29: "LPDDR3", 30: "LPDDR4", 34: "DDR5", 35: "LPDDR5" };
-function parseRam(text2) {
-  const mods = String(text2).split(/\r?\n/).map((l) => /^(\d*)\|(\d*)\|(\d*)\|(\d*)\s*$/.exec(l.trim())).filter(Boolean);
-  if (!mods.length) return { type: "", mhz: 0, sticks: 0 };
-  const types = [...new Set(mods.map((m) => RAM_TYPES[Number(m[1])] || ""))];
-  const speeds = mods.map((m) => Number(m[2]) || Number(m[3]) || 0).filter((n) => n > 0 && n < 2e4);
-  return { type: types.length === 1 ? types[0] : "", mhz: speeds.length ? Math.min(...speeds) : 0, sticks: Math.min(mods.length, 64) };
-}
-async function ramSpec() {
-  if (!isWin) return parseRam("");
-  const r = await runCapture("powershell", ["-NoProfile", "-Command", 'Get-CimInstance Win32_PhysicalMemory | ForEach-Object { "$($_.SMBIOSMemoryType)|$($_.ConfiguredClockSpeed)|$($_.Speed)|$($_.Capacity)" }'], { timeout: 15e3 });
-  return parseRam(r.code === 0 ? r.stdout : "");
-}
-async function detectHardware({ refresh = false } = {}) {
-  if (cached && !refresh && Date.now() - cached.at < TTL) return cached.value;
-  const os = platform();
-  const arch = process.arch;
-  const ramBytes = totalmem();
-  let value;
-  if (isMac && arch === "arm64") {
-    const chip = await macChip();
-    value = { os, arch, cpu: chip, ramBytes, gpu: { kind: "apple", name: chip, vramBytes: 0, cores: await appleGpuCores() }, backend: "metal" };
-  } else {
-    const cpu = cpus()[0]?.model?.trim() || "";
-    const gpus = isMac ? [] : await nvidia();
-    if (gpus.length) {
-      const best = gpus.reduce((a, b) => b.vramBytes > a.vramBytes ? b : a);
-      value = { os, arch, cpu, ramBytes, gpu: { kind: "nvidia", name: best.name, vramBytes: best.vramBytes, ...best.unified ? { unified: true } : {} }, backend: "vulkan" };
-    } else {
-      const card = await otherGpu();
-      const vramBytes = isCard(card) ? card.vramBytes : 0;
-      value = { os, arch, cpu, ramBytes, gpu: { kind: card ? "other" : "none", name: card?.name || "", vramBytes }, backend: isMac ? "cpu" : "vulkan" };
-    }
-    value.ram = await ramSpec();
-  }
-  cached = { at: Date.now(), value };
-  return value;
-}
-
-// src/update.js
-import { randomUUID as randomUUID2 } from "node:crypto";
-import { readFileSync as readFileSync2 } from "node:fs";
-var pkg = JSON.parse(readFileSync2(new URL("../package.json", import.meta.url), "utf8"));
-var CURRENT = pkg.version;
-var VERSION_URL = "https://bdmx.ai/api/local-model/version";
-var REGISTRIES = ["https://registry.npmmirror.com/", "https://registry.npmjs.org/"];
-var DAY_MS = 24 * 60 * 6e4;
-var HOUR_MS = 60 * 6e4;
-var TIMEOUT_MS = 5e3;
-function compareVersions(a, b) {
-  const parse = (v) => /^\d+\.\d+\.\d+$/.test(v || "") ? v.split(".").map(Number) : null;
-  const x = parse(a), y = parse(b);
-  if (!x || !y) return 0;
-  for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] > y[i] ? 1 : -1;
-  return 0;
-}
-var notesOf = (doc) => typeof doc?.updateNotes === "string" ? doc.updateNotes.slice(0, 200) : typeof doc?.notes === "string" ? doc.notes.slice(0, 200) : "";
-async function fetchLatest(name, { ping: ping2 = null, versionUrl = VERSION_URL, registries = REGISTRIES, fetchImpl = fetch } = {}) {
-  const get = async (url) => {
-    const res = await fetchImpl(url, { signal: AbortSignal.timeout(TIMEOUT_MS), headers: { accept: "application/json" }, redirect: "error" });
-    return res.ok ? res.json() : null;
-  };
-  let siteAnswered = false;
-  if (ping2 && versionUrl) {
-    try {
-      const doc = await get(`${versionUrl}?${new URLSearchParams(ping2)}`);
-      siteAnswered = doc?.ok === true;
-      if (doc?.ok === true && typeof doc.latest === "string") return { version: doc.latest, notes: notesOf(doc) };
-    } catch {
-    }
-  }
-  for (const base of registries) {
-    try {
-      const doc = await get(`${base}${name.replace("/", "%2F")}/latest`);
-      if (typeof doc?.version === "string") return { version: doc.version, notes: notesOf(doc) };
-    } catch {
-    }
-  }
-  return siteAnswered ? { version: null, notes: "" } : null;
-}
-async function monthlyId(desk, now) {
-  const month = new Date(now).toISOString().slice(0, 7);
-  const s = await desk.store.update((cur) => cur.pingId && cur.pingMonth === month ? {} : { pingId: randomUUID2(), pingMonth: month });
-  return s.pingId;
-}
-function checkUpdate(desk, opts = {}) {
-  if (desk.updateChecking && !opts.force) return desk.updateChecking;
-  const run = checkOnce(desk, opts).finally(() => {
-    if (desk.updateChecking === run) desk.updateChecking = null;
-  });
-  if (!opts.force) desk.updateChecking = run;
-  return run;
-}
-async function checkOnce(desk, { force = false, now = Date.now(), fetchLatestImpl = fetchLatest } = {}) {
-  const s = await desk.store.read();
-  const answer = (c) => ({ current: CURRENT, enabled: s.checkUpdates !== false, checkedAt: c?.answered ? c.at : null, latest: c && compareVersions(c.version, CURRENT) > 0 ? c.version : null, notes: c?.notes || "" });
-  if (!force && s.checkUpdates === false) return answer(null);
-  const cached2 = s.updateCheck;
-  if (!force && cached2 && now - cached2.at < (cached2.answered ? DAY_MS : HOUR_MS)) return answer(cached2);
-  const hw = await detectHardware().catch(() => null);
-  const ping2 = s.checkUpdates === false ? null : { id: await monthlyId(desk, now), v: CURRENT, os: process.platform, arch: process.arch, backend: hw?.backend || "" };
-  const found = await fetchLatestImpl(pkg.name, { ping: ping2 });
-  if (!found) {
-    await desk.store.update({ updateCheck: { ...cached2, at: now, version: cached2?.version || null, answered: false } });
-    return { ...answer(cached2), failed: force };
-  }
-  const record = { at: now, version: found.version, notes: found.notes, answered: true };
-  await desk.store.update({ updateCheck: record });
-  return answer(record);
-}
-var HOW_TO = "\u8BF7\u70B9\u5DE6\u8FB9\u7684\u300C\u63D2\u4EF6\u300D\uFF0C\u5728\u300C\u5DF2\u5B89\u88C5\u63D2\u4EF6\u300D\u91CC\u70B9 dsh-hxm-bdmx \u8FD9\u5F20\u5361\u7247\uFF0C\u518D\u70B9\u53F3\u4E0A\u89D2\u7684\u66F4\u65B0\u6309\u94AE\uFF1B\u5361\u7247\u4E0D\u89C1\u4E86\u7684\u8BDD\uFF0C\u5728\u63D2\u4EF6\u9875\u91CD\u65B0\u5B89\u88C5 dsh-hxm-bdmx";
-function applyUpdate(desk, opts = {}) {
-  desk.updating ||= runUpdate(desk, opts).finally(() => {
-    desk.updating = null;
-  });
-  return desk.updating;
-}
-async function runUpdate(desk, { check = checkUpdate } = {}) {
-  const info = await check(desk, { force: true });
-  if (!info.latest) throw Object.assign(new Error(info.failed ? "\u6CA1\u8FDE\u4E0A\uFF0C\u67E5\u4E0D\u5230\u6700\u65B0\u7248\u672C\uFF0C\u8FC7\u4F1A\u513F\u518D\u8BD5" : "\u5DF2\u7ECF\u662F\u6700\u65B0\u7248\u672C"), { status: 409 });
-  const manager = desk.ctx.get?.("pluginManager");
-  if (typeof manager?.updateBundle !== "function") throw Object.assign(new Error(`\u8FD9\u4E2A\u7248\u672C\u7684 DeepSeek Harness \u4E0D\u652F\u6301\u5728\u8FD9\u91CC\u66F4\u65B0\u3002${HOW_TO}\u3002`), { status: 501 });
-  const out = await manager.updateBundle(pkg.name, info.latest);
-  const r = out?.result;
-  const done = out?.step === "install" && ["applied", "restart-required", "overridden"].includes(r?.application);
-  if (!done) {
-    const why = String(r?.error?.diagnostic || r?.error?.code || r?.application || out?.step || "").slice(0, 200);
-    throw Object.assign(new Error(`\u66F4\u65B0\u6CA1\u6709\u6210\u529F${why ? `\uFF08${why}\uFF09` : ""}\u3002${HOW_TO}\u3002`), { status: 502 });
-  }
-  return { from: CURRENT, to: info.latest, restart: r.application !== "applied" };
-}
-
-// src/events.js
-var EVENT_URL = "https://bdmx.ai/api/local-model/event";
-var TIMEOUT_MS2 = 5e3;
-async function eventFields(desk, ev, modelId, kind = "", now = Date.now()) {
-  const hw = await detectHardware();
-  return {
-    id: await monthlyId(desk, now),
-    v: CURRENT,
-    os: process.platform,
-    arch: process.arch,
-    backend: hw.backend || "",
-    // 'card' is an AMD or Intel card with memory of its own; 'other' one we run on the CPU.
-    gpu: hw.gpu.kind === "other" && hasCard(hw) ? "card" : hw.gpu.kind,
-    ev,
-    model: String(modelId).slice(0, 80),
-    kind: ev === "start_failed" ? kind || failureKind("") : ""
-  };
-}
-async function noteEvent(desk, ev, modelId, kind = "", { url = EVENT_URL, fetchImpl = fetch, now = Date.now() } = {}) {
-  try {
-    if (!desk.events || desk.closing || (await desk.store.read()).checkUpdates === false) return false;
-    const fields = await eventFields(desk, ev, modelId, kind, now);
-    if (desk.closing || (await desk.store.read()).checkUpdates === false) return false;
-    const res = await fetchImpl(`${url}?${new URLSearchParams(fields)}`, { signal: AbortSignal.timeout(TIMEOUT_MS2), redirect: "error" });
-    return res.ok;
-  } catch {
-    return false;
-  }
-}
-var noteStartFailure = (desk, modelId, err) => noteEvent(desk, "start_failed", modelId, failureKind(err?.message));
-async function noteOverflow(desk, { modelId, promptTokens, context }, opts = {}) {
-  const at = opts.now ?? Date.now();
-  try {
-    await desk.store.update({ overflow: { at, modelId, promptTokens, context } });
-  } catch {
-  }
-  const key = `${modelId}|${new Date(at).toISOString().slice(0, 10)}`;
-  if (desk.overflowCounted === key) return false;
-  desk.overflowCounted = key;
-  return noteEvent(desk, "overflow", modelId, "", opts);
-}
-
-// src/memory.js
-import { execFile } from "node:child_process";
-import { freemem, totalmem as totalmem2 } from "node:os";
-var MEM_SLACK = 2 * GiB;
-var sysctl = (name) => new Promise((resolve2) => execFile("sysctl", ["-n", name], { timeout: 3e3 }, (err, out) => resolve2(err ? "" : String(out).trim())));
-async function availableBytes({ platform: platform2 = process.platform, read = sysctl } = {}) {
-  if (platform2 !== "darwin") return freemem();
-  const level2 = Number(await read("kern.memorystatus_level"));
-  return level2 > 0 && level2 <= 100 ? totalmem2() * level2 / 100 : null;
-}
-function ramNeed(fit, hw) {
-  if (!fit || fit.level === "no") return 0;
-  const shared = hw?.gpu?.kind === "apple" || hw?.gpu?.unified || !hasCard(hw);
-  return shared ? fit.needBytes : Math.max(0, fit.needBytes - budgets(hw).fast);
-}
-var PROMPT_CACHE_MAX_MIB = 8192;
-var PROMPT_CACHE_MIN_MIB = 512;
-function promptCacheMiB(fit, hw) {
-  const ram = hw?.ramBytes || 0;
-  if (!fit || fit.level === "no" || !ram) return 0;
-  const shared = hw?.gpu?.kind === "apple" || hw?.gpu?.unified || !hasCard(hw);
-  const room = (shared ? ram - systemReserve(ram) : budgets(hw).spill) - ramNeed(fit, hw);
-  return Math.max(PROMPT_CACHE_MIN_MIB, Math.min(PROMPT_CACHE_MAX_MIB, Math.floor(room / (1024 * 1024))));
-}
-function ramShortage(fit, hw, availBytes) {
-  const planned = ramNeed(fit, hw);
-  if (!(planned > 0) || !(availBytes > 0)) return null;
-  const short = planned - availBytes;
-  if (!(short > MEM_SLACK)) return null;
-  const total = hw.ramBytes || 0;
-  return { kind: "ram", usedBytes: Math.round(Math.max(0, total - availBytes)), freeBytes: Math.round(availBytes), plannedBytes: Math.round(planned), shortBytes: Math.round(short) };
-}
-var COMMIT_PS = 'Get-CimInstance Win32_PerfRawData_PerfOS_Memory | ForEach-Object { "$($_.CommitLimit)|$($_.CommittedBytes)" }';
-async function commitFreeBytes({ platform: platform2 = process.platform, run = runCapture } = {}) {
-  if (platform2 !== "win32") return null;
-  const r = await run("powershell", ["-NoProfile", "-Command", COMMIT_PS], { timeout: 15e3 });
-  const m = /^(\d+)\|(\d+)\s*$/m.exec(r.code === 0 ? r.stdout : "");
-  return m && Number(m[1]) > 0 ? Math.max(0, Number(m[1]) - Number(m[2])) : null;
-}
-function commitNeed(model, fit, hw) {
-  if (!fit || fit.level === "no") return 0;
-  return hasCard(hw) ? ramNeed(fit, hw) : Math.max(0, fit.needBytes - (model?.residentBytes || 0));
-}
-function commitShortage(model, fit, hw, freeBytes) {
-  const planned = commitNeed(model, fit, hw);
-  if (!(planned > 0) || !(freeBytes >= 0) || freeBytes === null || planned <= freeBytes) return null;
-  return { kind: "commit", usedBytes: 0, freeBytes: Math.round(freeBytes), plannedBytes: Math.round(planned), shortBytes: Math.round(planned - freeBytes) };
-}
-async function startShortage(desk, id, { detect = detectHardware, avail = availableBytes, commit = commitFreeBytes } = {}) {
-  try {
-    const model = desk.lib.model(id);
-    desk.assertSupported(model);
-    const hw = await detect();
-    const wanted = (await desk.store.read()).context;
-    const fit = fitModel(model, hw, wanted, desk.contexts);
-    const running = desk.server.status();
-    const old = running.running && running.rest !== "resting" ? desk.lib.model(running.modelId) : null;
-    const oldFit = old && fitModel(old, hw, running.context);
-    const free = await avail();
-    const ram = free === null ? null : ramShortage(fit, hw, free + (old ? ramNeed(oldFit, hw) : 0));
-    if (ram) return ram;
-    const promised = await commit();
-    return promised === null ? null : commitShortage(model, fit, hw, promised + (old ? commitNeed(old, oldFit, hw) : 0));
-  } catch {
-    return null;
-  }
-}
-
-// src/jobs.js
-import { randomUUID as randomUUID3 } from "node:crypto";
-var KEEP_FINISHED = 20;
-var isRunningJob = (job) => job?.status === "running";
-var Jobs = class {
-  constructor() {
-    this.jobs = /* @__PURE__ */ new Map();
-    this.controllers = /* @__PURE__ */ new Map();
-  }
-  /**
-   * Start a job unless one with the same key is already running.
-   * @param {{key:string, kind:string, label:string, target?:string, autoStart?:boolean, via?:string}} meta
-   * @param {(job:any, signal:AbortSignal) => Promise<string|void>} run resolves with an optional final message
-   */
-  start(meta, run) {
-    const existing2 = this.active(meta.key);
-    if (existing2) return existing2;
-    const job = {
-      id: randomUUID3(),
-      key: meta.key,
-      kind: meta.kind,
-      label: meta.label,
-      target: meta.target || "",
-      // autoStart: the model starts by itself when this job is done. linking: the server is up and DSH is being told.
-      // via: the way the user picked for a download, so a retry takes the same one. waiting: for the user, not at work.
-      // arrived: the file the user fetches is here and being checked, so the page need not say how to fetch it any more.
-      autoStart: Boolean(meta.autoStart),
-      linking: false,
-      via: meta.via || "",
-      waiting: false,
-      arrived: false,
-      status: "running",
-      message: "\u51C6\u5907\u4E2D",
-      done: 0,
-      total: 0,
-      speed: 0,
-      error: "",
-      startedAt: Date.now(),
-      endedAt: 0
-    };
-    const controller = new AbortController();
-    this.jobs.set(job.id, job);
-    this.controllers.set(job.id, controller);
-    Promise.resolve().then(() => run(job, controller.signal)).then((msg) => {
-      job.status = "done";
-      job.message = msg || "\u5B8C\u6210";
-    }).catch((err) => {
-      if (controller.signal.aborted) {
-        job.status = "cancelled";
-        job.message = "\u5DF2\u53D6\u6D88";
-      } else {
-        job.status = "error";
-        job.error = err?.message || String(err);
-      }
-    }).finally(() => {
-      job.endedAt = Date.now();
-      this.controllers.delete(job.id);
-      this.prune();
-    });
-    return job;
-  }
-  active(key) {
-    for (const job of this.jobs.values()) if (job.key === key && job.status === "running") return job;
-    return null;
-  }
-  /** byUser: the person pressed cancel, as opposed to DSH closing; a cancelled download is then not resumed. */
-  cancel(id, { byUser = false } = {}) {
-    const c = this.controllers.get(id);
-    if (!c) return false;
-    if (byUser) this.jobs.get(id).userCancelled = true;
-    c.abort();
-    return true;
-  }
-  stopAll() {
-    for (const c of this.controllers.values()) c.abort();
-  }
-  list() {
-    return [...this.jobs.values()].sort((a, b) => b.startedAt - a.startedAt);
-  }
-  prune() {
-    const finished = this.list().filter((j) => j.status !== "running");
-    for (const j of finished.slice(KEEP_FINISHED)) this.jobs.delete(j.id);
-  }
-};
-
-// src/library.js
-import { existsSync as existsSync4, readFileSync as readFileSync3 } from "node:fs";
-import { readdir as readdir2, readFile as readFile3, rm as rm3, stat as stat5, writeFile as writeFile3 } from "node:fs/promises";
-import { basename as basename2, join as join4 } from "node:path";
 
 // src/quark.js
 import { readdir, stat as stat3 } from "node:fs/promises";
@@ -1102,7 +1091,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 var FREE_DRIVE = 10 * GiB;
 var UNDER_WAY = /\.(qkdownloading|downloading|crdownload)$/;
 var isShare = (v) => typeof v === "string" && /^https:\/\/pan\.quark\.cn\/s\/[0-9a-zA-Z]{6,40}(\?pwd=[0-9a-zA-Z]{4})?$/.test(v);
-var shareNeeds = (bytes) => `\u8981\u5148\u88C5\u597D\u5938\u514B\u7F51\u76D8\u7684\u5BA2\u6237\u7AEF\uFF0C\u7F51\u9875\u548C\u5BA2\u6237\u7AEF\u767B\u5F55\u540C\u4E00\u4E2A\u8D26\u53F7\u3002\u6587\u4EF6\u4F1A\u5148\u5B58\u8FDB\u4F60\u81EA\u5DF1\u7684\u7F51\u76D8\uFF0C\u8981\u6709 ${(bytes / GiB).toFixed(1)}G \u7684\u7A7A\u4F4D\uFF1A\u6CA1\u6709\u4F1A\u5458\u7684\u7F51\u76D8\u4E00\u5171 10G\uFF0C${bytes > FREE_DRIVE ? "\u653E\u4E0D\u4E0B\u8FD9\u4E2A\u6A21\u578B\u3002" : "\u653E\u5F97\u4E0B\uFF0C\u4F46\u4E0B\u8F7D\u4F1A\u88AB\u5938\u514B\u9650\u901F\u3002"}`;
+var shareNeeds = (bytes, rest = 0) => `${rest ? `\u53BB\u5938\u514B\u4E0B\u7684\u662F\u4E3B\u6587\u4EF6\uFF0C\u53E6\u4E00\u4E2A ${(rest / GiB).toFixed(1)}G \u7684\u5171\u7528\u6587\u4EF6\u7531\u63D2\u4EF6\u81EA\u52A8\u4ECE\u9B54\u642D\u8865\u3002` : ""}\u8981\u5148\u88C5\u597D\u5938\u514B\u7F51\u76D8\u7684\u5BA2\u6237\u7AEF\uFF0C\u7F51\u9875\u548C\u5BA2\u6237\u7AEF\u767B\u5F55\u540C\u4E00\u4E2A\u8D26\u53F7\u3002\u6587\u4EF6\u4F1A\u5148\u5B58\u8FDB\u4F60\u81EA\u5DF1\u7684\u7F51\u76D8\uFF0C\u8981\u6709 ${(bytes / GiB).toFixed(1)}G \u7684\u7A7A\u4F4D\uFF1A\u6CA1\u6709\u4F1A\u5458\u7684\u7F51\u76D8\u4E00\u5171 10G\uFF0C${bytes > FREE_DRIVE ? "\u653E\u4E0D\u4E0B\u8FD9\u4E2A\u6A21\u578B\u3002" : "\u653E\u5F97\u4E0B\uFF0C\u4F46\u4E0B\u8F7D\u4F1A\u88AB\u5938\u514B\u9650\u901F\u3002"}`;
 var asked;
 async function downloads() {
   const usual = join3(homedir2(), "Downloads");
@@ -1313,11 +1302,6 @@ async function splitCost(blobsDir, f) {
   const fetch2 = f.size - [...have.values()].reduce((a, n) => a + n, 0);
   return { fetch: fetch2, disk: begun ? Math.max(0, f.size - begun.blocks * 512) : fetch2 };
 }
-async function hasOurFile(source, sha256, signal) {
-  const res = await fetch(source.url, { method: "HEAD", redirect: "manual", signal: AbortSignal.any([signal, AbortSignal.timeout(1e4)]) }).catch(() => null);
-  const named = /^(?:W\/)?"?([0-9a-f]{64})"?$/i.exec(res?.headers.get("x-linked-etag") || "")?.[1];
-  return !named || named.toLowerCase() === sha256.toLowerCase();
-}
 async function ensureSplitBlob(o) {
   const target = blobPath(o.blobsDir, o.sha256);
   return withLock(target, o.signal, () => o.onSource?.("\u53E6\u4E00\u4E2A\u4E0B\u8F7D\u4EFB\u52A1"), async () => {
@@ -1340,8 +1324,7 @@ async function ensureSplitBlob(o) {
         throw new Error(`\u6CA1\u6CD5\u5728\u786C\u76D8\u4E0A\u5EFA\u4E0B\u8F7D\u6587\u4EF6\uFF1A${plainNetError(err)}`);
       }
     }
-    const ours = await Promise.all(o.sources.map((s) => !s.own || hasOurFile(s, o.sha256, o.signal)));
-    const sources = o.sources.filter((s, i) => ours[i]);
+    const { sources } = o;
     const from = () => o.onSource?.(`${sources[0]?.name || "\u4E0B\u8F7D\u6E90"}\uFF08\u591A\u7EBF\u7A0B\uFF09`);
     from();
     const have = await readRecord(record, o.size);
@@ -1385,7 +1368,7 @@ async function ensureSplitBlob(o) {
     if (await hashFile(work, { signal: o.signal }) !== o.sha256.toLowerCase()) {
       await rm2(work, { force: true });
       await rm2(record, { force: true });
-      throw new Error("\u4E0B\u8F7D\u5230\u7684\u6587\u4EF6\u6CA1\u6709\u901A\u8FC7\u6838\u5BF9\uFF0C\u5DF2\u7ECF\u5220\u6389\u3002\u8BF7\u518D\u4E0B\u8F7D\u4E00\u6B21\uFF1B\u8FD8\u662F\u8FD9\u6837\u7684\u8BDD\uFF0C\u770B\u770B\u8BBE\u7F6E\u91CC\u6709\u6CA1\u6709\u81EA\u5DF1\u586B\u7684\u4E0B\u8F7D\u6E90\uFF0C\u6216\u8005\u66F4\u65B0\u63D2\u4EF6\u3002");
+      throw new Error("\u4E0B\u8F7D\u5230\u7684\u6587\u4EF6\u6CA1\u6709\u901A\u8FC7\u6838\u5BF9\uFF0C\u5DF2\u7ECF\u5220\u6389\u3002\u8BF7\u518D\u4E0B\u8F7D\u4E00\u6B21\uFF1B\u8FD8\u662F\u8FD9\u6837\u7684\u8BDD\uFF0C\u66F4\u65B0\u63D2\u4EF6\u3002");
     }
     await rename(work, target);
     await rm2(record, { force: true });
@@ -1421,6 +1404,7 @@ function validModel(m) {
   if (!/^[a-z0-9][a-z0-9._-]{1,62}[a-z0-9]$/.test(m.id || "")) return false;
   if (!isStr(m.name, 60) || !isStr(m.tagline, 240) || !(m.rank > 0)) return false;
   if (!validRepo(m.repo) || !/^[0-9a-f]{40}$/.test(m.revision || "")) return false;
+  if (m.hfRevision !== void 0 && !/^[0-9a-f]{40}$/.test(m.hfRevision)) return false;
   if (m.source !== void 0 && m.source !== "hf" && m.source !== "modelscope") return false;
   if (m.quark && !isShare(m.quark)) return false;
   if (!Array.isArray(m.files) || m.files.length < 1 || m.files.length > 8) return false;
@@ -1558,6 +1542,7 @@ async function statOf(file) {
     return null;
   }
 }
+var quarkOnly = (m) => Object.assign(new Error(`${m.name} \u53EA\u80FD\u4ECE\u5938\u514B\u7F51\u76D8\u4E0B\u8F7D\uFF0C\u63D2\u4EF6\u4E0D\u518D\u4ECE\u6D77\u5916\u4E0B\u3002\u8BF7\u5237\u65B0\u300C\u672C\u5730\u6A21\u578B\u300D\u9875\u9762\uFF0C\u518D\u70B9\u4E00\u6B21\u300C\u4E0B\u8F7D\u5E76\u542F\u52A8\u300D\uFF0C\u6309\u63D0\u793A\u5728\u5938\u514B\u91CC\u4E0B\u8F7D`), { status: 400 });
 var Library = class {
   /** How often to look for the file the Quark client downloads (the tests look faster). */
   lookEveryMs = 3e3;
@@ -1618,25 +1603,33 @@ var Library = class {
     return out;
   }
   /**
-   * Where a file is fetched from, and whether in parallel pieces (split.js), which is how the files only Hugging Face
-   * has get here. A build from there may share a file byte for byte with an official model in the list (the Qwen4
-   * embedding shard, 11.5 GB): ModelScope has that one, so it is asked first, like for the official model.
+   * Where a file is fetched from, and whether in parallel pieces (split.js), which is how files only Hugging Face has
+   * get here. An uncensored build is never fetched from overseas (2026-12-30): its own files come from its Quark share
+   * and have no address here; one it shares byte for byte with an official model in the list (the Qwen4 embedding
+   * shard, 11.5 GB) comes from ModelScope, and only from there.
    */
-  origin(m, f, ownSources = []) {
-    const sources = modelSources(m.repo, f.path, m.revision, m.source, ownSources);
-    for (const x of m.source === "hf" ? this.catalog : []) {
-      const same2 = x.source !== "hf" && x.files.find((y) => y.sha256 === f.sha256);
-      if (same2) return { split: false, sources: [modelSources(x.repo, same2.path, x.revision)[0], ...sources] };
+  origin(m, f) {
+    if (m.uncensored) {
+      for (const x of this.catalog) {
+        const same2 = !x.uncensored && x.source !== "hf" && x.files.find((y) => y.sha256 === f.sha256);
+        if (same2) return { split: false, sources: [modelSources(x.repo, same2.path, x.revision)[0]] };
+      }
+      return { split: false, sources: [] };
     }
-    return { split: m.source === "hf", sources };
+    return { split: m.source === "hf", sources: modelSources(m.repo, f.path, m.revision, m.source, m.hfRevision) };
   }
   /** What a file still costs, counting a partial one already on disk: bytes to fetch, and new disk space. */
   async cost(m, f) {
     const blob = blobPath(this.paths.blobs, f.sha256);
     if (existsSync4(blob)) return { fetch: 0, disk: 0 };
+    if (this.inShare(m, f)) return { fetch: f.size, disk: f.size };
     if (this.origin(m, f).split) return splitCost(this.paths.blobs, f);
     const left = f.size - ((await statOf(`${blob}.part`))?.size || 0);
     return { fetch: left, disk: left };
+  }
+  /** Whether a file is in the blob store: finished, for this model or another one that has it too. */
+  has(f) {
+    return existsSync4(blobPath(this.paths.blobs, f.sha256));
   }
   /** Bytes not yet in the blob store (for display). */
   missingBytes(m) {
@@ -1698,23 +1691,28 @@ var Library = class {
   async freedOnDelete(m, waiting) {
     return (await this.ownFiles(m, waiting)).reduce((n, f) => n + f.bytes, 0);
   }
-  /** Whether the author's Quark share of a build has this file: only what no source in China has is in there. */
+  /** Whether the author's Quark share of a build has this file: only what ModelScope does not have is in there. */
   inShare(m, f) {
-    return this.origin(m, f).split;
+    return Boolean(m.uncensored) && !this.origin(m, f).sources.length;
   }
   /** What fetching a build from its share puts into the user's own drive. */
   shareBytes(m) {
     return m.files.reduce((n, f) => n + (this.inShare(m, f) ? f.size : 0), 0);
   }
+  /** What such a build takes from ModelScope by itself: the rest. */
+  sharedBytes(m) {
+    return m.files.reduce((n, f) => n + f.size, 0) - this.shareBytes(m);
+  }
   /** folder: set when the user fetches with the Quark client; answers with where it saves to (clientFolder in quark.js). */
-  async download(m, job, signal, { ownSources = [], folder = null } = {}) {
-    const byClient = (f) => Boolean(folder) && this.inShare(m, f) && !existsSync4(blobPath(this.paths.blobs, f.sha256));
+  async download(m, job, signal, { folder = null } = {}) {
+    const byClient = (f) => this.inShare(m, f) && !existsSync4(blobPath(this.paths.blobs, f.sha256));
     const [late, now] = [m.files.filter(byClient), m.files.filter((f) => !byClient(f))];
+    if (late.length && !folder) throw quarkOnly(m);
     job.total = this.missingBytes({ files: now });
     job.done = job.total - await this.remainingBytes({ ...m, files: now });
     const shas = {};
     for (const f of now) {
-      const { split, sources } = this.origin(m, f, ownSources);
+      const { split, sources } = this.origin(m, f);
       const o = {
         blobsDir: this.paths.blobs,
         sha256: f.sha256,
@@ -1793,6 +1791,15 @@ var Library = class {
     for (const f of m.files) {
       const name = basename2(f.path);
       const candidate = await locate(name);
+      if (!candidate && this.has(f)) {
+        job.message = `\u6B63\u5728\u6821\u9A8C ${name}\uFF08\u5927\u6587\u4EF6\u9700\u8981\u4E00\u4E24\u5206\u949F\uFF09`;
+        if (await hashFile(blobPath(this.paths.blobs, f.sha256), { signal, onBytes: (n) => {
+          job.done += n;
+        } }) !== f.sha256) throw new Error(`${name} \u88AB\u5176\u4ED6\u8F6F\u4EF6\u6539\u52A8\u4E86\uFF0C\u5185\u5BB9\u548C\u539F\u6765\u5BF9\u4E0D\u4E0A\uFF0C\u6CA1\u6709\u5BFC\u5165`);
+        await placeBlob(blobPath(this.paths.blobs, f.sha256), this.fileDest(m, f));
+        shas[name] = f.sha256;
+        continue;
+      }
       if (!candidate) throw new Error(`\u6587\u4EF6\u5939\u91CC\u6CA1\u6709\u627E\u5230 ${name}`);
       job.message = `\u6B63\u5728\u6821\u9A8C ${name}\uFF08\u5927\u6587\u4EF6\u9700\u8981\u4E00\u4E24\u5206\u949F\uFF09`;
       const sha = await adoptFile(candidate, { blobsDir: this.paths.blobs, sha256s: [f.sha256, ...f.altSha256 || []], size: f.size, signal, onBytes: (n) => {
@@ -2041,6 +2048,19 @@ function settingsOf(ctx) {
 function describe(settings, ns) {
   return settings.describe({ redactSecrets: true }).find((d) => d.ns === ns) || null;
 }
+async function whenUnlocked(write, { signal, tries = 30, pause = 2e3 } = {}) {
+  for (; ; ) {
+    try {
+      return await write();
+    } catch (err) {
+      if (--tries <= 0 || !/writer lock/.test(err?.message)) throw err;
+      await new Promise((resolve2) => {
+        setTimeout(resolve2, pause).unref();
+      });
+      if (signal?.aborted) throw err;
+    }
+  }
+}
 async function registerModel(ctx, route2, { makeDefault, apiKey }) {
   ensureKey(process.env, apiKey);
   await ensureStoredKey(ctx, apiKey);
@@ -2101,7 +2121,7 @@ function dshLink(ctx) {
   return {
     host: "DSH",
     status: () => linkStatus(ctx),
-    register: (info, opts) => registerModel(ctx, providerRoute({ ...info, real: compaction.use(info.modelId, info.context) }), opts),
+    register: (info, opts) => whenUnlocked(() => registerModel(ctx, providerRoute({ ...info, real: compaction.use(info.modelId, info.context) }), opts), { signal: opts.signal }),
     unregister: (previousDefault) => {
       compaction.drop();
       return unregisterModel(ctx, previousDefault);
@@ -2680,8 +2700,6 @@ var DEFAULT_STATE = {
   makeDefault: true,
   /** List the community "uncensored" (abliterated) builds. Off by default. */
   showUncensored: false,
-  /** Hugging Face-style mirrors the user added for models that only exist on Hugging Face. */
-  ownSources: [],
   /** Random key llama-server requires, so web pages cannot use the local model. Created on first start. */
   apiKey: null,
   /** Model to bring back up when DSH starts; null when the user stopped it. */
@@ -2704,10 +2722,12 @@ var DEFAULT_STATE = {
   shareBench: null,
   /** Random number that keeps one computer from being counted twice. Made with the first result sent; forgotten when sharing goes off. */
   installId: null,
-  /** Look for a newer plugin version on npm, at most once a day (only the version number is read). */
+  /** Look for a newer plugin version, at most once a day (update.js). In WorkBuddy: send the daily count (wb/daily.js). */
   checkUpdates: true,
   /** The last answer about the latest version ({ at, version, notes }). */
   updateCheck: null,
+  /** The last day the WorkBuddy plugin sent its count, or tried to ("2026-12-31", China time). */
+  countedDay: null,
   /** Random number sent with the update check, replaced every calendar month (pingMonth, "2026-12"). */
   pingId: null,
   pingMonth: null,
@@ -2720,13 +2740,34 @@ var Store = class {
     this.value = null;
     this.queue = Promise.resolve();
   }
+  /**
+   * What the file holds, null when there is none. Any other failure (held by an antivirus scan, say) is tried again for
+   * a moment and then passed on: taken for "nothing saved", the next change would write over all the user has.
+   */
+  async text() {
+    for (let i = 0; ; i++) {
+      try {
+        return await readFile5(this.file, "utf8");
+      } catch (err) {
+        if (err.code === "ENOENT") return null;
+        if (i >= 10) throw new Error(`\u8BFB\u4E0D\u4E86\u63D2\u4EF6\u7684\u8BBE\u7F6E\u6587\u4EF6\uFF08${err.code}\uFF09\uFF0C\u53EF\u80FD\u88AB\u522B\u7684\u8F6F\u4EF6\u5360\u7740\uFF0C\u8FC7\u4E00\u4F1A\u513F\u518D\u8BD5\uFF1A${this.file}`);
+        await new Promise((r) => setTimeout(r, 100));
+      }
+    }
+  }
   async read() {
     if (this.value) return this.value;
-    try {
-      this.value = { ...DEFAULT_STATE, ...JSON.parse(await readFile5(this.file, "utf8")) };
-    } catch {
-      this.value = { ...DEFAULT_STATE };
+    const text2 = await this.text();
+    let saved = {};
+    if (text2 !== null) {
+      try {
+        saved = JSON.parse(text2);
+      } catch {
+        saved = null;
+      }
+      if (!saved || typeof saved !== "object" || Array.isArray(saved)) saved = { checkUpdates: false, shareBench: false };
     }
+    this.value ??= { ...DEFAULT_STATE, ...saved };
     return this.value;
   }
   /**
@@ -2753,6 +2794,7 @@ var Store = class {
 // src/desk.js
 var busyError = (msg) => Object.assign(new Error(msg), { status: 409 });
 var badRequest = (msg) => Object.assign(new Error(msg), { status: 400 });
+var SWITCHES = Object.entries({ thinking: "\u601D\u8003\u6A21\u5F0F", makeDefault: "\u9ED8\u8BA4\u6A21\u578B", showUncensored: "\u53BB\u62D2\u7B54\u7248", checkUpdates: "\u68C0\u67E5\u66F4\u65B0", onlineCatalog: "\u8054\u7F51\u66F4\u65B0", shareBench: "\u57CB\u70B9" });
 var sleep4 = (ms) => new Promise((r) => setTimeout(r, ms));
 var Desk = class {
   /**
@@ -2864,9 +2906,8 @@ var Desk = class {
         tagline: r.tagline,
         tested: r.tested,
         uncensored: Boolean(r.uncensored),
-        overseas: r.source === "hf",
         quark: r.quark || "",
-        quarkNeeds: r.quark ? shareNeeds(this.lib.shareBytes(r)) : "",
+        quarkNeeds: r.quark ? shareNeeds(this.lib.shareBytes(r), this.lib.sharedBytes(r)) : "",
         fit: r.fit,
         files: r.files.map((f) => f.path),
         diskBytes: r.files.reduce((a, f) => a + f.size, 0),
@@ -2952,20 +2993,22 @@ var Desk = class {
    * autoStart: start the model as soon as the download finishes, even if the page was closed meanwhile.
    * The download is remembered until it finishes or the user cancels it, so a DSH that was closed (or crashed)
    * half way picks it up again on the next start.
-   * via 'quark': the user fetches the file with the Quark client and this waits for it (quark.js).
+   * via 'quark': the user fetches the file with the Quark client and this waits for it (quark.js). The only way for an
+   * uncensored build.
    */
   async downloadModel(id, { autoStart = false, via = "" } = {}) {
     const m = this.lib.model(id);
     this.assertSupported(m);
     this.assertListed(m);
     if (via !== "quark") via = "";
+    if (m.uncensored && !via) throw quarkOnly(m);
     return this.jobs.start({ key: `model:${id}`, kind: "download", label: `\u4E0B\u8F7D ${m.name}`, target: id, autoStart, via }, async (job, signal) => {
       await this.setPending(id, autoStart, via);
       try {
         const settings = await this.store.read();
         assertRoom(await this.freeBytes(), await this.lib.roomBytes(m, await this.clientLinks(settings, via)), "\u4E0B\u8F7D");
         await this.prepareEngine(job, signal);
-        await this.lib.download(m, job, signal, { ownSources: settings.ownSources, folder: via ? async () => clientFolder((await this.store.read()).quarkDir) : null });
+        await this.lib.download(m, job, signal, { folder: via ? async () => clientFolder((await this.store.read()).quarkDir) : null });
         this.staleCatalog();
         noteEvent(this, "download", m.id);
       } catch (err) {
@@ -3004,7 +3047,10 @@ var Desk = class {
     }
     await this.clearPending(id);
   }
-  /** Import from a folder the user typed, or (no folder) from the files found in another app on this computer. */
+  /**
+   * Import from a folder the user typed, or (no folder) from the files found in another app on this computer. It takes
+   * over from a download that is waiting for the Quark client, once every file it needs is known to be there.
+   */
   async importModel(id, dir, { autoStart = false } = {}) {
     const m = this.lib.model(id);
     this.assertSupported(m);
@@ -3018,10 +3064,26 @@ var Desk = class {
       if (!found) throw Object.assign(new Error("\u6CA1\u6709\u5728\u7535\u8111\u91CC\u627E\u5230\u8FD9\u4E2A\u6A21\u578B\uFF0C\u8BF7\u586B\u5199\u6A21\u578B\u6587\u4EF6\u6240\u5728\u7684\u6587\u4EF6\u5939"), { status: 400 });
       locate = async (name) => found.files[name] || null;
     }
+    const before = this.jobs.active(`model:${id}`);
+    const over = before?.via === "quark";
+    if (over) {
+      const missing = [];
+      for (const f of m.files) if (!await locate(basename5(f.path)) && !this.lib.has(f)) missing.push(basename5(f.path));
+      if (!before.waiting) return before;
+      if (missing.length) throw badRequest(`\u6587\u4EF6\u5939\u91CC\u6CA1\u6709\u627E\u5230 ${missing.join("\u3001")}\uFF0C\u8FD8\u5728\u7B49\u5938\u514B\u4E0B\u8F7D`);
+      autoStart ||= before.autoStart;
+      this.jobs.cancel(before.id);
+      while (isRunningJob(before)) await sleep4(20);
+    }
     return this.jobs.start({ key: `model:${id}`, kind: "import", label: `\u5BFC\u5165 ${m.name}`, target: id, autoStart }, async (job, signal) => {
-      if (found) assertRoom(await this.freeBytes(), await importBytes(this.paths.root, m, found), "\u590D\u5236");
-      await this.prepareEngine(job, signal);
-      await this.lib.import(m, locate, job, signal);
+      try {
+        if (found) assertRoom(await this.freeBytes(), await importBytes(this.paths.root, m, found), "\u590D\u5236");
+        await this.prepareEngine(job, signal);
+        await this.lib.import(m, locate, job, signal);
+      } catch (err) {
+        if (over && job.userCancelled) await this.clearPending(id);
+        throw err;
+      }
       this.staleCatalog();
       await this.clearPending(id);
       if (autoStart) this.startAfterCurrent(id).catch(() => {
@@ -3086,7 +3148,7 @@ var Desk = class {
         if (signal.aborted) throw new Error("\u5DF2\u53D6\u6D88");
         job.message = `\u6B63\u5728\u63A5\u5165 ${this.link.host}`;
         job.linking = true;
-        const linked = await this.link.register({ port: info.port, modelId: m.id, name: m.name, context: fit.context }, { makeDefault, apiKey: settings.apiKey });
+        const linked = await this.link.register({ port: info.port, modelId: m.id, name: m.name, context: fit.context }, { makeDefault, apiKey: settings.apiKey, signal });
         if (linked.isDefault && linked.previousDefault) await this.store.update({ previousDefault: linked.previousDefault });
         if (signal.aborted || this.closing) throw new Error("\u5DF2\u53D6\u6D88");
         await this.store.update({ active: { id: m.id } });
@@ -3131,27 +3193,24 @@ var Desk = class {
   }
   async updateSettings(patch) {
     const next = {};
+    for (const [key, name] of SWITCHES) if (patch[key] !== void 0 && typeof patch[key] !== "boolean") throw badRequest(`\u300C${name}\u300D\u53EA\u80FD\u662F\u5F00\u6216\u5173\uFF08true \u6216 false\uFF09`);
     if (patch.port !== void 0) {
       const port = Number(patch.port);
       if (!Number.isInteger(port) || port < 1024 || port > 65535) throw Object.assign(new Error("\u7AEF\u53E3\u8981\u5728 1024 \u5230 65535 \u4E4B\u95F4"), { status: 400 });
       next.port = port;
     }
-    if (patch.thinking !== void 0) next.thinking = Boolean(patch.thinking);
+    if (patch.thinking !== void 0) next.thinking = patch.thinking;
     if (patch.idleMinutes !== void 0 && (next.idleMinutes = cleanIdle(patch.idleMinutes)) === null) throw badRequest("\u7A7A\u95F2\u4F11\u606F\u7684\u65F6\u95F4\u4E0D\u5728\u53EF\u9009\u8303\u56F4\u91CC");
     if (patch.context !== void 0 && ![0, ...CONTEXTS].includes(next.context = patch.context)) throw badRequest("\u5BF9\u8BDD\u957F\u5EA6\u4E0D\u5728\u53EF\u9009\u8303\u56F4\u91CC");
-    if (patch.makeDefault !== void 0) next.makeDefault = Boolean(patch.makeDefault);
-    if (patch.showUncensored !== void 0) next.showUncensored = Boolean(patch.showUncensored);
-    if (patch.ownSources !== void 0) next.ownSources = parseSources(patch.ownSources);
+    if (patch.makeDefault !== void 0) next.makeDefault = patch.makeDefault;
+    if (patch.showUncensored !== void 0) next.showUncensored = patch.showUncensored;
     if (patch.quarkDir !== void 0) next.quarkDir = await typedFolder(patch.quarkDir);
-    if (patch.checkUpdates !== void 0) next.checkUpdates = Boolean(patch.checkUpdates);
+    if (patch.checkUpdates !== void 0) next.checkUpdates = patch.checkUpdates;
     if (patch.onlineCatalog !== void 0) {
-      next.onlineCatalog = Boolean(patch.onlineCatalog);
+      next.onlineCatalog = patch.onlineCatalog;
       this.staleCatalog();
     }
-    if (patch.shareBench !== void 0) {
-      if (typeof patch.shareBench !== "boolean") throw badRequest("\u57CB\u70B9\u5F00\u5173\u53EA\u80FD\u662F\u5F00\u6216\u5173");
-      await setSharing(this, patch.shareBench);
-    }
+    if (patch.shareBench !== void 0) await setSharing(this, patch.shareBench);
     return this.store.update(next);
   }
   /** On DSH start: bring the last model back, or clean up a stale link if that is no longer possible. */
@@ -3177,7 +3236,7 @@ var Desk = class {
       const m = this.lib.catalog.find((x) => x.id === id);
       if (!m) await this.clearPending(id);
       else if (await this.lib.installed(m)) await (autoStart ? this.startAfterCurrent(id) : this.clearPending(id));
-      else await this.downloadModel(id, { autoStart, via: entry?.via }).catch(() => {
+      else await this.downloadModel(id, { autoStart, via: m.uncensored ? "quark" : entry?.via }).catch(() => {
       });
     }
   }
@@ -3299,7 +3358,7 @@ function judge(kind, seen) {
 // src/exam.js
 import { randomUUID as randomUUID4 } from "node:crypto";
 import { readFileSync as readFileSync5 } from "node:fs";
-import { basename as basename5, join as join10 } from "node:path";
+import { basename as basename6, join as join10 } from "node:path";
 var EXAM_VERSION = 3;
 var REPORT_URL = "https://bdmx.ai/api/local-model/report";
 var PLUGIN_VERSION2 = JSON.parse(readFileSync5(join10(PLUGIN_DIR, "package.json"), "utf8")).version;
@@ -3518,7 +3577,7 @@ function startExam(desk) {
       job.message = `\u7B2C ${i + 1} \u9898\uFF0C\u5171 ${TASKS.length} \u9898\uFF1A${task.title}`;
     } });
     if (desk.server.status().pid !== info.pid) throw new Error("\u4F53\u68C0\u4E2D\u9014\u6A21\u578B\u88AB\u505C\u6B62\u6216\u5207\u6362\u4E86\uFF0C\u8BF7\u91CD\u65B0\u4F53\u68C0");
-    const sha = (await desk.lib.manifest(m))[basename5(m.files[0].path)]?.sha || m.files[0].sha256;
+    const sha = (await desk.lib.manifest(m))[basename6(m.files[0].path)]?.sha || m.files[0].sha256;
     await desk.store.update((cur) => ({ reports: { ...cur.reports, [m.id]: { ...report2, reportId: randomUUID4(), context: info.context, sha, build: RUNTIME_BUILD, speed: cur.bench?.[m.id] || null, uploadedAt: 0 } } }));
     noteEvent(desk, "exam", m.id);
     return "\u9898\u76EE\u505A\u5B8C\u4E86\uFF0C\u6B63\u5728\u68C0\u67E5\u4F5C\u54C1";
@@ -3717,6 +3776,36 @@ async function route(desk, req, res, path, query) {
   }
 }
 
+// wb/daily.js
+var TIMEOUT_MS3 = 5e3;
+var HOUR_MS2 = 60 * 6e4;
+var dayOf = (now) => new Date(now + 8 * HOUR_MS2).toISOString().slice(0, 10);
+async function countDay(desk, { url = VERSION_URL, fetchImpl = fetch, now = Date.now } = {}) {
+  const due = (s) => !desk.closing && s.checkUpdates !== false && s.countedDay !== dayOf(now());
+  try {
+    if (!due(await desk.store.read())) return false;
+    const fields = await pingFields(desk, now());
+    let mine = false;
+    await desk.store.update((cur) => {
+      mine = due(cur);
+      return mine ? { countedDay: dayOf(now()) } : {};
+    });
+    if (!mine || (await desk.store.read()).checkUpdates === false) return false;
+    const res = await fetchImpl(`${url}?${new URLSearchParams(fields)}`, { headers: channelHeader("workbuddy"), signal: AbortSignal.timeout(TIMEOUT_MS3), redirect: "error" });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+function countDaily(desk, { everyMs = HOUR_MS2, ...opts } = {}) {
+  countDay(desk, opts);
+  const timer = setInterval(() => {
+    countDay(desk, opts);
+  }, everyMs);
+  timer.unref();
+  return timer;
+}
+
 // wb/link.js
 import { chmod, mkdir as mkdir8, readFile as readFile7, rename as rename2, rm as rm6, stat as stat7, writeFile as writeFile6 } from "node:fs/promises";
 import { homedir as homedir4 } from "node:os";
@@ -3877,6 +3966,10 @@ async function runDaemon({ watch = [] } = {}) {
         if (pid > 0 && alive2(pid)) watched.add(pid);
         return json(res, 200, { ok: true });
       }
+      if (path === "quit") {
+        json(res, 200, { ok: true });
+        return void close("a newer version takes over");
+      }
       if (path === "link") return json(res, 200, await link2.read());
       if (!ALLOWED.has(path)) return json(res, 404, { error: "\u63A5\u53E3\u4E0D\u5B58\u5728" });
       await route(desk, req, res, path, url.searchParams);
@@ -3892,7 +3985,7 @@ async function runDaemon({ watch = [] } = {}) {
   const port = server.address().port;
   const file = infoFile(root);
   const tmp = `${file}.${process.pid}.tmp`;
-  await writeFile7(tmp, JSON.stringify({ pid: process.pid, port, token }), { mode: 384 });
+  await writeFile7(tmp, JSON.stringify({ pid: process.pid, port, token, version: CURRENT }), { mode: 384 });
   await rename3(tmp, file);
   console.log(`${(/* @__PURE__ */ new Date()).toISOString()} daemon ${process.pid} on 127.0.0.1:${port}, watching ${[...watched].join(",") || "nothing"}`);
   const close = async (why) => {
@@ -3900,8 +3993,14 @@ async function runDaemon({ watch = [] } = {}) {
     closing = true;
     console.log(`${(/* @__PURE__ */ new Date()).toISOString()} closing: ${why}`);
     desk.closing = true;
+    const starting = desk.jobs.list().filter((j) => isRunningJob(j) && j.kind === "start" && !desk.jobs.controllers.get(j.id)?.signal.aborted);
     desk.jobs.stopAll();
-    await Promise.race([desk.server.stop(), new Promise((r) => setTimeout(r, 1e4))]);
+    const noted = async () => {
+      for (const j of starting) await desk.setPending(j.target, true);
+      while (desk.jobs.list().some(isRunningJob)) await new Promise((r) => setTimeout(r, 20));
+      await desk.store.queue;
+    };
+    await Promise.race([Promise.allSettled([desk.server.stop(), noted()]), new Promise((r) => setTimeout(r, 1e4))]);
     server.close();
     const rec = JSON.parse(await readFile8(file, "utf8").catch(() => "{}"));
     if (rec.pid === process.pid) await rm7(file, { force: true });
@@ -3915,6 +4014,7 @@ async function runDaemon({ watch = [] } = {}) {
     for (const pid of watched) if (!alive2(pid)) watched.delete(pid);
     if (!watched.size) close("WorkBuddy is gone");
   }, WATCH_MS).unref?.();
+  countDaily(desk);
   await resume(desk);
 }
 async function resume(desk) {
@@ -3949,6 +4049,10 @@ async function ping(info) {
   } catch {
     return false;
   }
+}
+async function retire(info) {
+  const res = await fetch(`http://127.0.0.1:${info.port}/quit`, { method: "POST", headers: { "x-token": info.token }, signal: AbortSignal.timeout(3e3) }).catch(() => null);
+  for (let i = 0; res?.ok && i < 60 && alive2(info.pid); i++) await sleep5(250);
 }
 async function hostPid() {
   if (process.platform !== "win32") return process.ppid;
@@ -3986,20 +4090,28 @@ var DaemonClient = class {
   async connect() {
     if (this.info && await ping(this.info)) return this.info;
     this.watchPid ||= await hostPid();
-    let info = await readInfo(this.root);
-    if (!await ping(info)) {
-      await spawnDaemon(this.root, this.entry, this.watchPid);
-      for (let i = 0; i < 120; i++) {
-        await sleep5(250);
-        info = await readInfo(this.root);
-        if (await ping(info)) break;
-      }
-      if (!await ping(info)) throw new Error(`\u672C\u5730\u6A21\u578B\u540E\u53F0\u6CA1\u80FD\u542F\u52A8\uFF0C\u65E5\u5FD7\u5728 ${join15(this.root, "logs", "daemon.log")}`);
+    let info = await this.reach();
+    for (let i = 0; i < 3 && info.version && compareVersions(info.version, CURRENT) < 0; i++) {
+      await retire(info);
+      info = await this.reach();
     }
+    if (!info.version || compareVersions(info.version, CURRENT) < 0) throw new Error("\u63D2\u4EF6\u5DF2\u66F4\u65B0\uFF0C\u8BF7\u5B8C\u5168\u9000\u51FA WorkBuddy \u518D\u6253\u5F00");
     this.info = info;
     await this.raw("GET", `watch?pid=${this.watchPid}`).catch(() => {
     });
     return info;
+  }
+  /** The daemon that answers, whatever its version; started when there is none. */
+  async reach() {
+    let info = await readInfo(this.root);
+    if (await ping(info)) return info;
+    await spawnDaemon(this.root, this.entry, this.watchPid);
+    for (let i = 0; i < 120; i++) {
+      await sleep5(250);
+      info = await readInfo(this.root);
+      if (await ping(info)) return info;
+    }
+    throw new Error(`\u672C\u5730\u6A21\u578B\u540E\u53F0\u6CA1\u80FD\u542F\u52A8\uFF0C\u65E5\u5FD7\u5728 ${join15(this.root, "logs", "daemon.log")}`);
   }
   async raw(method, path, body) {
     const res = await fetch(`http://127.0.0.1:${this.info.port}/${path}`, {
@@ -4030,12 +4142,14 @@ function shortText(name, s) {
   return `${head}\u7528\u6237\u5173\u597D\u540E\u518D\u8C03\u7528\u4E00\u6B21 local_model_setup\uFF1B\u7528\u6237\u770B\u8FC7\u8FD9\u6BB5\u63D0\u9192\u4ECD\u575A\u6301\u73B0\u5728\u542F\u52A8\uFF0C\u5C31\u5E26\u4E0A force: true \u518D\u8C03\u7528\u3002`;
 }
 var pct = (j) => j.total > 0 ? `${Math.floor(j.done / j.total * 100)}%` : "";
-function jobLines(jobs) {
+function jobLines(jobs, models) {
   const lines = [];
   for (const j of jobs.filter((x) => x.status === "running")) {
     const speed = j.speed > 0 ? `\uFF0C\u6BCF\u79D2 ${(j.speed / 1024 ** 2).toFixed(1)}MB` : "";
     const left = j.speed > 0 && j.total > j.done ? `\uFF0C\u7EA6 ${Math.ceil((j.total - j.done) / j.speed / 60)} \u5206\u949F` : "";
     lines.push(`- \u8FDB\u884C\u4E2D\uFF1A${j.label}\uFF0C${j.message}${pct(j) ? ` ${pct(j)}` : ""}${speed}${left}${j.autoStart ? "\uFF08\u5B8C\u6210\u540E\u81EA\u52A8\u542F\u52A8\uFF09" : ""}`);
+    const share2 = j.via === "quark" && !j.arrived && models.find((m) => m.id === j.target)?.quark;
+    if (share2) lines.push(`  \u5938\u514B\u7F51\u9875\uFF1A${share2}`);
   }
   const seen = /* @__PURE__ */ new Set();
   for (const j of jobs.filter((x) => x.status !== "running")) {
@@ -4060,7 +4174,7 @@ function overviewText(st, link2) {
   const out = [`\u7535\u8111\uFF1A${card}${st.freeBytes ? `\uFF0C\u786C\u76D8\u5269\u4F59 ${gb2(st.freeBytes)}` : ""}`];
   if (!st.support.ok) out.push(`\u4E0D\u652F\u6301\uFF1A${st.support.reason}`);
   out.push(`\u672C\u5730\u6A21\u578B\uFF1A${serverLine(st.server, st.models, link2)}`);
-  const jobs = jobLines(st.jobs);
+  const jobs = jobLines(st.jobs, st.models);
   if (jobs.length) out.push("\u4EFB\u52A1\uFF1A", ...jobs);
   const rec = st.models.find((m) => m.id === st.recommended);
   out.push(rec ? `\u63A8\u8350\uFF1A${rec.name}\uFF08id: ${rec.id}\uFF0C${rec.fit.label}\uFF09` : "\u63A8\u8350\uFF1A\u8FD9\u53F0\u7535\u8111\u6CA1\u6709\u80FD\u8DD1\u7684\u6A21\u578B");
@@ -4083,14 +4197,13 @@ var TOOLS = [
   },
   {
     name: "local_model_setup",
-    description: "\u4E00\u6B65\u88C5\u597D\u5E76\u542F\u52A8\u4E00\u4E2A\u672C\u5730\u6A21\u578B\uFF1A\u5DF2\u4E0B\u8F7D\u5C31\u76F4\u63A5\u542F\u52A8\uFF1B\u7535\u8111\u91CC\u5DF2\u6709\uFF08LM Studio\u3001Ollama \u7B49\u4E0B\u8F7D\u8FC7\uFF09\u5C31\u5BFC\u5165\uFF1B\u5426\u5219\u4ECE\u7F51\u4E0A\u4E0B\u8F7D\uFF08\u5B98\u65B9\u7248\u8D70\u9B54\u642D\uFF1B\u53BB\u62D2\u7B54\u7248\u8D70\u6D77\u5916\u7684 Hugging Face\uFF0C\u56FD\u5185\u53EF\u80FD\u5F88\u6162\uFF0C\u4E0B\u4E0D\u52A8\u7684\u8BDD\u6709\u5938\u514B\u7F51\u76D8\u4F1A\u5458\u7684\u7528\u6237\u53EF\u4EE5\u6539\u8D70\u5938\u514B\uFF09\uFF0C\u4E0B\u8F7D\u5B8C\u81EA\u52A8\u542F\u52A8\uFF0C\u542F\u52A8\u540E\u81EA\u52A8\u52A0\u5230 WorkBuddy \u7684\u6A21\u578B\u5217\u8868\u3002\u4E0B\u8F7D\u5728\u540E\u53F0\u8FDB\u884C\uFF0C\u5173\u6389\u8FD9\u4E2A\u5BF9\u8BDD\u4E5F\u4E0D\u4F1A\u4E2D\u65AD\uFF0C\u7528 local_model_progress \u67E5\u8FDB\u5EA6\u3002\u4E0D\u586B model_id \u5C31\u7528\u63A8\u8350\u7684\u6A21\u578B\u3002",
+    description: "\u4E00\u6B65\u88C5\u597D\u5E76\u542F\u52A8\u4E00\u4E2A\u672C\u5730\u6A21\u578B\uFF1A\u5DF2\u4E0B\u8F7D\u5C31\u76F4\u63A5\u542F\u52A8\uFF1B\u7535\u8111\u91CC\u5DF2\u6709\uFF08LM Studio\u3001Ollama \u7B49\u4E0B\u8F7D\u8FC7\uFF09\u5C31\u5BFC\u5165\uFF1B\u5426\u5219\u4ECE\u7F51\u4E0A\u4E0B\u8F7D\uFF08\u5B98\u65B9\u7248\u8D70\u9B54\u642D\uFF1B\u53BB\u62D2\u7B54\u7248\u53EA\u80FD\u7531\u7528\u6237\u81EA\u5DF1\u4ECE\u5938\u514B\u7F51\u76D8\u4E0B\uFF0C\u4F1A\u8FD4\u56DE\u4E00\u4E2A\u94FE\u63A5\u548C\u8981\u505A\u7684\u4E24\u6B65\uFF0C\u539F\u6837\u544A\u8BC9\u7528\u6237\uFF0C\u4E0B\u5B8C\u81EA\u52A8\u88C5\u597D\uFF09\uFF0C\u4E0B\u8F7D\u5B8C\u81EA\u52A8\u542F\u52A8\uFF0C\u542F\u52A8\u540E\u81EA\u52A8\u52A0\u5230 WorkBuddy \u7684\u6A21\u578B\u5217\u8868\u3002\u4E0B\u8F7D\u5728\u540E\u53F0\u8FDB\u884C\uFF0C\u5173\u6389\u8FD9\u4E2A\u5BF9\u8BDD\u4E5F\u4E0D\u4F1A\u4E2D\u65AD\uFF0C\u7528 local_model_progress \u67E5\u8FDB\u5EA6\u3002\u4E0D\u586B model_id \u5C31\u7528\u63A8\u8350\u7684\u6A21\u578B\u3002",
     inputSchema: {
       type: "object",
       properties: {
         model_id: { type: "string", description: "local_model_overview \u91CC\u5217\u51FA\u7684 id\uFF1B\u4E0D\u586B\u5C31\u7528\u63A8\u8350\u7684" },
         folder: { type: "string", description: "\u53EF\u9009\uFF1A\u7528\u6237\u81EA\u5DF1\u4E0B\u8F7D\u7684\u6A21\u578B\u6587\u4EF6\u6240\u5728\u7684\u6587\u4EF6\u5939\uFF0C\u586B\u4E86\u5C31\u4ECE\u8FD9\u91CC\u5BFC\u5165\uFF0C\u4E0D\u4E0B\u8F7D" },
-        force: { type: "boolean", description: "\u4E0A\u6B21\u8FD4\u56DE\u5185\u5B58\u4E0D\u591F\u7684\u63D0\u9192\u3001\u7528\u6237\u770B\u8FC7\u540E\u4ECD\u575A\u6301\u542F\u52A8\u65F6\u624D\u586B true" },
-        from_quark: { type: "boolean", description: "\u53BB\u62D2\u7B54\u7248\u6539\u4ECE\u5938\u514B\u7F51\u76D8\u4E0B\u8F7D\u3002\u5148\u4ECE\u6D77\u5916\u4E0B\uFF0C\u4E0B\u4E0D\u52A8\u3001\u7528\u6237\u53C8\u8BF4\u81EA\u5DF1\u6709\u5938\u514B\u7F51\u76D8\u4F1A\u5458\u65F6\u624D\u586B true\u3002\u4F1A\u8FD4\u56DE\u4E00\u4E2A\u94FE\u63A5\u548C\u8981\u505A\u7684\u4E24\u6B65\uFF0C\u539F\u6837\u544A\u8BC9\u7528\u6237\uFF0C\u4E0B\u5B8C\u81EA\u52A8\u88C5\u597D" }
+        force: { type: "boolean", description: "\u4E0A\u6B21\u8FD4\u56DE\u5185\u5B58\u4E0D\u591F\u7684\u63D0\u9192\u3001\u7528\u6237\u770B\u8FC7\u540E\u4ECD\u575A\u6301\u542F\u52A8\u65F6\u624D\u586B true" }
       }
     }
   },
@@ -4116,7 +4229,7 @@ var TOOLS = [
   },
   {
     name: "local_model_settings",
-    description: "\u6539\u672C\u5730\u6A21\u578B\u7684\u8BBE\u7F6E\u3002show_uncensored\uFF1A\u662F\u5426\u5217\u51FA\u793E\u533A\u505A\u7684\u53BB\u62D2\u7B54\u7248\uFF08\u53EF\u80FD\u751F\u6210\u4E0D\u5F53\u5185\u5BB9\uFF0C\u7528\u6237\u660E\u786E\u8981\u6C42\u624D\u6253\u5F00\uFF09\uFF1Bidle_minutes\uFF1A\u591A\u5C11\u5206\u949F\u6CA1\u7528\u5C31\u8BA9\u51FA\u5185\u5B58\uFF080 \u8868\u793A\u4E0D\u8BA9\uFF0C\u53EF\u9009 0\u300110\u300115\u300130\u300160\u3001120\uFF09\uFF1Bthinking\uFF1A\u662F\u5426\u5F00\u6DF1\u5EA6\u601D\u8003\uFF08\u66F4\u6162\uFF1B\u9762\u58C1\u6A21\u578B\u4E00\u76F4\u5F00\u7740\uFF0C\u4E0D\u53D7\u5B83\u5F71\u54CD\uFF09\uFF1Bshare_bench\uFF1A\u662F\u5426\u533F\u540D\u5206\u4EAB\u6D4B\u901F\u7ED3\u679C\uFF0C\u9ED8\u8BA4\u5173\u3002\u6539 thinking \u6216 idle_minutes \u540E\u8981\u91CD\u65B0\u542F\u52A8\u6A21\u578B\u624D\u751F\u6548\u3002",
+    description: "\u6539\u672C\u5730\u6A21\u578B\u7684\u8BBE\u7F6E\u3002show_uncensored\uFF1A\u662F\u5426\u5217\u51FA\u793E\u533A\u505A\u7684\u53BB\u62D2\u7B54\u7248\uFF08\u53EF\u80FD\u751F\u6210\u4E0D\u5F53\u5185\u5BB9\uFF0C\u7528\u6237\u660E\u786E\u8981\u6C42\u624D\u6253\u5F00\uFF09\uFF1Bidle_minutes\uFF1A\u591A\u5C11\u5206\u949F\u6CA1\u7528\u5C31\u8BA9\u51FA\u5185\u5B58\uFF080 \u8868\u793A\u4E0D\u8BA9\uFF0C\u53EF\u9009 0\u300110\u300115\u300130\u300160\u3001120\uFF09\uFF1Bthinking\uFF1A\u662F\u5426\u5F00\u6DF1\u5EA6\u601D\u8003\uFF08\u66F4\u6162\uFF1B\u9762\u58C1\u6A21\u578B\u4E00\u76F4\u5F00\u7740\uFF0C\u4E0D\u53D7\u5B83\u5F71\u54CD\uFF09\uFF1Bshare_bench\uFF1A\u662F\u5426\u533F\u540D\u5206\u4EAB\u6D4B\u901F\u7ED3\u679C\uFF0C\u9ED8\u8BA4\u5173\uFF1Bdaily_count\uFF1A\u6BCF\u5929\u6700\u591A\u4E00\u6B21\u7684\u533F\u540D\u4F7F\u7528\u7EDF\u8BA1\uFF0C\u9ED8\u8BA4\u5F00\uFF0C\u7528\u6237\u4E0D\u60F3\u53D1\u5C31\u5173\u6389\uFF0C\u5173\u6389\u540E\u4E0D\u518D\u53D1\u9001\u3002\u6539 thinking \u6216 idle_minutes \u540E\u8981\u91CD\u65B0\u542F\u52A8\u6A21\u578B\u624D\u751F\u6548\u3002",
     inputSchema: {
       type: "object",
       properties: {
@@ -4124,11 +4237,13 @@ var TOOLS = [
         idle_minutes: { type: "number" },
         thinking: { type: "boolean" },
         quark_dir: { type: "string", description: "\u5938\u514B\u5BA2\u6237\u7AEF\u628A\u6587\u4EF6\u4E0B\u5230\u54EA\u4E2A\u6587\u4EF6\u5939\uFF08\u4ECE\u5938\u514B\u4E0B\u8F7D\u65F6\u63D2\u4EF6\u5728\u8FD9\u91CC\u7B49\u6587\u4EF6\uFF09" },
-        share_bench: { type: "boolean", description: "\u662F\u5426\u628A\u8FD9\u53F0\u7535\u8111\u7684\u914D\u7F6E\u548C\u6A21\u578B\u6D4B\u901F\u7ED3\u679C\u533F\u540D\u5206\u4EAB\u7ED9 bdmx.ai\uFF08\u5E2E\u522B\u4EBA\u5224\u65AD\u4EC0\u4E48\u7535\u8111\u80FD\u8DD1\u4EC0\u4E48\uFF09\uFF0C\u9ED8\u8BA4\u5173\uFF0C\u7528\u6237\u660E\u786E\u540C\u610F\u624D\u6253\u5F00" }
+        share_bench: { type: "boolean", description: "\u662F\u5426\u628A\u8FD9\u53F0\u7535\u8111\u7684\u914D\u7F6E\u548C\u6A21\u578B\u6D4B\u901F\u7ED3\u679C\u533F\u540D\u5206\u4EAB\u7ED9 bdmx.ai\uFF08\u5E2E\u522B\u4EBA\u5224\u65AD\u4EC0\u4E48\u7535\u8111\u80FD\u8DD1\u4EC0\u4E48\uFF09\uFF0C\u9ED8\u8BA4\u5173\uFF0C\u7528\u6237\u660E\u786E\u540C\u610F\u624D\u6253\u5F00" },
+        daily_count: { type: "boolean", description: "\u662F\u5426\u6BCF\u5929\u6700\u591A\u4E00\u6B21\u5411 bdmx.ai \u62A5\u4E00\u4E2A\u533F\u540D\u8BA1\u6570\uFF08\u63D2\u4EF6\u7248\u672C\u3001\u7CFB\u7EDF\u7C7B\u578B\u548C\u82AF\u7247\u67B6\u6784\u3001\u663E\u5361\u540E\u7AEF\u3001\u6BCF\u6708\u66F4\u6362\u7684\u968F\u673A\u7F16\u53F7\u3001\u6765\u81EA WorkBuddy \u7248\u7684\u6807\u8BB0\uFF09\uFF0C\u7528\u6765\u7EDF\u8BA1\u6709\u591A\u5C11\u4EBA\u5728\u7528\uFF1B\u4E0D\u542B\u5BF9\u8BDD\u3001\u6587\u4EF6\u548C\u8D26\u53F7\u3002\u9ED8\u8BA4\u5F00\uFF0C\u7528\u6237\u8981\u6C42\u5173\u5C31\u586B false" }
       }
     }
   }
 ];
+var flag = (v) => v === "true" ? true : v === "false" ? false : v;
 var sleep6 = (ms) => new Promise((r) => setTimeout(r, ms));
 var signature = (st) => JSON.stringify([st.server.running, st.server.ready, st.server.modelId, st.jobs.map((j) => [j.id, j.status, j.message])]);
 async function callTool(daemon, name, args2 = {}) {
@@ -4144,7 +4259,6 @@ async function callTool(daemon, name, args2 = {}) {
       const m = st.models.find((x) => x.id === id);
       if (!m) return id ? `\u6CA1\u6709 id \u4E3A ${id} \u7684\u6A21\u578B\uFF08\u53BB\u62D2\u7B54\u7248\u8981\u5148\u6253\u5F00 show_uncensored\uFF09\u3002\u5148\u8C03\u7528 local_model_overview \u770B\u53EF\u9009\u7684 id\u3002` : "\u8FD9\u53F0\u7535\u8111\u6CA1\u6709\u80FD\u8DD1\u7684\u6A21\u578B\u3002";
       if (!m.fit.context) return `${m.name} \u7528\u4E0D\u4E86\uFF1A${m.fit.reason}`;
-      const quark = args2.from_quark === true && Boolean(m.quark);
       const warn = m.fit.level === "no" ? `\u6CE8\u610F\uFF1A${m.name} \u5728\u8FD9\u53F0\u7535\u8111\u4E0A\u8DD1\u4E0D\u52A8\uFF08${m.fit.reason}\uFF09\uFF0C\u4ECD\u6309\u7528\u6237\u8981\u6C42\u7EE7\u7EED\u3002
 ` : "";
       let job;
@@ -4155,17 +4269,17 @@ async function callTool(daemon, name, args2 = {}) {
         job = r.job;
         if (job.target !== id) return `\u73B0\u5728\u6B63\u5728\u542F\u52A8\u53E6\u4E00\u4E2A\u6A21\u578B\uFF08${st.models.find((x) => x.id === job.target)?.name || job.target}\uFF09\uFF0C\u7B49\u5B83\u597D\u4E86\u518D\u6362\u6210 ${m.name}\u3002`;
       } else if (m.found) job = (await daemon.post("model/import", { id, autoStart: true })).job;
-      else job = (await daemon.post("model/download", { id, autoStart: true, via: quark ? "quark" : "direct" })).job;
-      if (job.kind === "download") {
-        if (quark && job.via !== "quark") return `${m.name} \u5DF2\u7ECF\u5728\u4ECE\u6D77\u5916\u4E0B\u8F7D\u4E86\u3002\u8981\u6539\u4ECE\u5938\u514B\u7F51\u76D8\u4E0B\uFF0C\u5148\u7528 local_model_cancel \u53D6\u6D88\uFF0C\u518D\u91CD\u65B0\u8C03\u7528\u3002`;
-        if (!quark && job.via === "quark") return `${m.name} \u6B63\u5728\u7B49\u7528\u6237\u4ECE\u5938\u514B\u7F51\u76D8\u4E0B\u597D\uFF0C\u6CA1\u6709\u4ECE\u6D77\u5916\u4E0B\u8F7D\u3002\u8981\u6539\u6210\u4ECE\u6D77\u5916\u76F4\u63A5\u4E0B\uFF0C\u5148\u7528 local_model_cancel \u53D6\u6D88\uFF0C\u518D\u91CD\u65B0\u8C03\u7528\u3002\u5F53\u524D\uFF1A${job.message}`;
-        if (quark) return `${warn}\u8BF7\u7528\u6237\u7167\u7740\u505A\uFF1A
+      else if (m.uncensored && !m.quark) return `${m.name} \u7684\u5938\u514B\u5206\u4EAB\u6682\u65F6\u7528\u4E0D\u4E86\uFF0C\u73B0\u5728\u6CA1\u6CD5\u4E0B\u8F7D\uFF0C\u8BF7\u8FC7\u51E0\u5929\u518D\u8BD5\u3002\u7528\u6237\u624B\u91CC\u5DF2\u6709\u6587\u4EF6\u7684\u8BDD\uFF0C\u53EF\u4EE5\u7528 folder \u5BFC\u5165\u3002`;
+      else job = (await daemon.post("model/download", { id, autoStart: true, via: m.uncensored ? "quark" : "" })).job;
+      if (args2.folder && job.kind === "download") return `${m.name} \u6B63\u5728\u4E0B\u8F7D\u6216\u5B89\u88C5\uFF0C\u8FD9\u6B21\u6CA1\u6709\u4ECE\u6587\u4EF6\u5939\u5BFC\u5165\u3002\u5F53\u524D\uFF1A${job.message}\u3002\u7528 local_model_progress \u67E5\u8FDB\u5EA6\u3002`;
+      if (job.kind === "download" && job.via === "quark") {
+        return `${warn}\u8BF7\u7528\u6237\u7167\u7740\u505A\uFF1A
 1. \u6253\u5F00 ${m.quark} \uFF0C\u767B\u5F55\u5938\u514B\uFF0C\u70B9\u300C\u4E0B\u8F7D\u300D\u6309\u94AE\u3002
 2. \u5938\u514B\u95EE\u5B58\u5230\u54EA\u91CC\u65F6\uFF0C\u9009${st.quarkFolder.text}\u3002\u5B58\u5230\u4E86\u522B\u5904\u7684\u8BDD\uFF0C\u7528 local_model_settings \u7684 quark_dir \u6539\u8FC7\u6765\u3002
 ${m.quarkNeeds}
 \u4E0B\u5B8C\u4F1A\u81EA\u52A8\u6838\u5BF9\u3001\u542F\u52A8\u5E76\u52A0\u5230 WorkBuddy \u7684\u6A21\u578B\u5217\u8868\u3002`;
       }
-      const what = args2.folder ? `\u4ECE ${args2.folder} \u5BFC\u5165` : m.installed ? "\u542F\u52A8" : m.found ? `\u4ECE${m.found.label}\u5BFC\u5165\uFF08\u4E0D\u7528\u91CD\u65B0\u4E0B\u8F7D\uFF09` : m.overseas ? `\u4ECE\u6D77\u5916\u7684 Hugging Face \u4E0B\u8F7D\uFF08${gb2(m.missingBytes)}\uFF0C\u56FD\u5185\u53EF\u80FD\u5F88\u6162\uFF09` : `\u4ECE\u9B54\u642D\u4E0B\u8F7D\uFF08${gb2(m.missingBytes)}\uFF09`;
+      const what = args2.folder ? `\u4ECE ${args2.folder} \u5BFC\u5165` : m.installed ? "\u542F\u52A8" : m.found ? `\u4ECE${m.found.label}\u5BFC\u5165\uFF08\u4E0D\u7528\u91CD\u65B0\u4E0B\u8F7D\uFF09` : `\u4ECE\u9B54\u642D\u4E0B\u8F7D\uFF08${gb2(m.missingBytes)}\uFF09`;
       return `${warn}\u5DF2\u5F00\u59CB\uFF1A${m.name}\uFF0C${what}\uFF0C\u5B8C\u6210\u540E\u81EA\u52A8\u542F\u52A8\u5E76\u52A0\u5230 WorkBuddy \u7684\u6A21\u578B\u5217\u8868\u3002\u4EFB\u52A1\u5728\u540E\u53F0\u8FD0\u884C\uFF0C\u5173\u6389\u8FD9\u4E2A\u5BF9\u8BDD\u4E5F\u4E0D\u4F1A\u4E2D\u65AD\u3002\u5F53\u524D\uFF1A${job.message}\u3002\u7528 local_model_progress \u67E5\u8FDB\u5EA6\u3002`;
     }
     case "local_model_progress": {
@@ -4179,7 +4293,7 @@ ${m.quarkNeeds}
         if (signature(st) !== first) break;
       }
       const l = await link2();
-      const lines = [`\u672C\u5730\u6A21\u578B\uFF1A${serverLine(st.server, st.models, l)}`, ...jobLines(st.jobs)];
+      const lines = [`\u672C\u5730\u6A21\u578B\uFF1A${serverLine(st.server, st.models, l)}`, ...jobLines(st.jobs, st.models)];
       if (st.server.running && st.server.ready && l?.registered) lines.push(`\u53EF\u4EE5\u7528\u4E86\uFF1A\u5728 WorkBuddy \u8F93\u5165\u6846\u53F3\u4E0B\u89D2\u7684\u6A21\u578B\u9009\u62E9\u91CC\uFF0C\u300C\u81EA\u5B9A\u4E49\u6A21\u578B\u300D\u5206\u7EC4\u9009\u300C${l.name}\u300D\u3002\u4E4B\u540E\u7684\u5BF9\u8BDD\u5C31\u5728\u8FD9\u53F0\u7535\u8111\u4E0A\u8FD0\u884C\uFF0C\u65AD\u7F51\u4E5F\u80FD\u7528\u3001\u4E0D\u82B1\u79EF\u5206\u3002`);
       return lines.join("\n");
     }
@@ -4200,10 +4314,11 @@ ${m.quarkNeeds}
       return `\u5DF2\u5220\u9664 ${args2.model_id}`;
     case "local_model_settings": {
       const patch = {};
-      if (args2.show_uncensored !== void 0) patch.showUncensored = Boolean(args2.show_uncensored);
+      if (args2.show_uncensored !== void 0) patch.showUncensored = flag(args2.show_uncensored);
       if (args2.idle_minutes !== void 0) patch.idleMinutes = Number(args2.idle_minutes);
-      if (args2.thinking !== void 0) patch.thinking = Boolean(args2.thinking);
-      if (args2.share_bench !== void 0) patch.shareBench = Boolean(args2.share_bench);
+      if (args2.thinking !== void 0) patch.thinking = flag(args2.thinking);
+      if (args2.share_bench !== void 0) patch.shareBench = flag(args2.share_bench);
+      if (args2.daily_count !== void 0) patch.checkUpdates = flag(args2.daily_count);
       if (args2.quark_dir !== void 0) patch.quarkDir = String(args2.quark_dir);
       await daemon.post("settings", patch);
       return `\u5DF2\u4FDD\u5B58\uFF1A${JSON.stringify(patch)}`;
@@ -4214,7 +4329,7 @@ ${m.quarkNeeds}
 }
 
 // wb/main.js
-var VERSION = true ? "0.1.13" : "dev";
+var VERSION = true ? "0.1.15" : "dev";
 function serveMcp() {
   const daemon = new DaemonClient(fileURLToPath2(import.meta.url));
   daemon.ensure().catch((err) => process.stderr.write(`${err.message}

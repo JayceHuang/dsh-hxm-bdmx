@@ -1,8 +1,8 @@
 {
   "name": "dsh-hxm-bdmx",
-  "version": "0.1.14",
+  "version": "0.1.15",
   "description": "DeepSeek Harness 本地模型：按你的电脑配置推荐能跑的模型，一键下载、启动，并接入 DSH 当默认模型。Windows / macOS / Linux。",
-  "updateNotes": "更新插件后，正在用的模型会自己回来，不用再手动点一次启动；停用或卸载插件后，DeepSeek Harness 的默认模型会还回原来的那个。上一版的新东西也都在：去拒答版直接下载完整模型，海外下不动时可以走夸克网盘；新增面壁 MiniCPM5 的 15B 和 2B。",
+  "updateNotes": "去拒答版改从夸克网盘下载，不再从海外下；官方版的备用下载源更稳，不会下完才发现文件对不上；等夸克下载时，可以直接导入电脑里已有的文件。",
   "type": "module",
   "main": "src/host.js",
   "exports": {
