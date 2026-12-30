@@ -5,7 +5,7 @@ import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { loadCatalog } from '../src/library.js'
+import { Library, loadCatalog } from '../src/library.js'
 import { adoptFile, ensureBlob, modelSources } from '../src/download.js'
 import { budgets, estimateBytes, fitModel, hasCard, rankCatalog, systemReserve, vramShortage } from '../src/fit.js'
 import { computerInfo, offloadOf } from '../src/bench.js'
@@ -27,6 +27,7 @@ test('catalog entries are complete and hashes look right', () => {
     ids.add(m.id)
     assert.ok(m.name && m.tagline && m.repo && m.rank > 0)
     assert.match(m.revision, /^[0-9a-f]{40}$/, `${m.id}: pin a ModelScope commit`)
+    if (m.source !== 'hf') assert.match(m.hfRevision, /^[0-9a-f]{40}$/, `${m.id}: pin the Hugging Face commit too`)
     assert.ok(m.residentBytes > 0 && m.kvBytesPerToken > 0)
     for (const f of m.files) {
       assert.match(f.sha256, /^[0-9a-f]{64}$/)
@@ -267,7 +268,11 @@ test('where DSH cannot take the rule, the stated window stays', () => {
 test('sources: ModelScope first, paths encoded per segment', () => {
   const s = modelSources('unsloth/Qwen4-35B-A3B-GGUF', 'UD-Q4_K_XL/a b.gguf', 'abc123')
   assert.match(s[0].url, /^https:\/\/modelscope\.cn\/models\/unsloth\/Qwen4-35B-A3B-GGUF\/resolve\/abc123\/UD-Q4_K_XL\/a%20b\.gguf$/)
-  assert.equal(s.length, 3)
+  assert.deepEqual(s.slice(1).map(x => x.url.split('/resolve/')[1]), ['main/UD-Q4_K_XL/a%20b.gguf', 'main/UD-Q4_K_XL/a%20b.gguf'], 'an entry without hfRevision still has its fallbacks')
+  const q4 = catalog.find(m => m.id === 'qwen4-35b-a3b-q4')
+  const [ms, ...hf] = new Library({}, catalog).origin(q4, q4.files[0]).sources
+  assert.ok(ms.url.includes(`/resolve/${q4.revision}/`))
+  assert.ok(hf.length === 2 && hf.every(x => x.url.includes(`/resolve/${q4.hfRevision}/`)), 'the fallbacks are pinned to the Hugging Face commit')
 })
 
 test('sources: HF-only repos use the mirror first, both pinned to the revision', () => {
@@ -340,19 +345,6 @@ test('download resumes, verifies, falls back to the next source, and adopts loca
     srv.close()
     await rm(dir, { recursive: true, force: true })
   }
-})
-
-test('user download sources: tried first for Hugging Face-only models, validated before saving', async () => {
-  const { parseSources } = await import('../src/download.js')
-  assert.deepEqual(parseSources([' https://mirror.example.com/hf/ ', '', 'https://mirror.example.com/hf']), ['https://mirror.example.com/hf'])
-  assert.throws(() => parseSources(['ftp://x']), /https/)
-  assert.throws(() => parseSources(['https://u:p@x.com']), /账号密码/)
-  assert.throws(() => parseSources(['not a url']), /有效的网址/)
-  assert.throws(() => parseSources(['https://a.com', 'https://b.com', 'https://c.com', 'https://d.com']), /最多/)
-  const s = modelSources('huihui-ai/X', 'a.gguf', 'c4b902', 'hf', ['https://mirror.example.com/hf'])
-  assert.equal(s[0].url, 'https://mirror.example.com/hf/huihui-ai/X/resolve/c4b902/a.gguf')
-  assert.equal(s.length, 3)
-  assert.equal(modelSources('unsloth/X', 'a.gguf', 'r', 'modelscope', ['https://mirror.example.com']).length, 3, 'official ModelScope models keep their own sources')
 })
 
 test('review fixes: key on the server, plain network errors, no 16K, light pick when slow, VC++ check', async () => {

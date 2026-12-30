@@ -42,6 +42,7 @@ export function validModel(m) {
   if (!/^[a-z0-9][a-z0-9._-]{1,62}[a-z0-9]$/.test(m.id || '')) return false
   if (!isStr(m.name, 60) || !isStr(m.tagline, 240) || !(m.rank > 0)) return false
   if (!validRepo(m.repo) || !/^[0-9a-f]{40}$/.test(m.revision || '')) return false
+  if (m.hfRevision !== undefined && !/^[0-9a-f]{40}$/.test(m.hfRevision)) return false
   if (m.source !== undefined && m.source !== 'hf' && m.source !== 'modelscope') return false
   if (m.quark && !isShare(m.quark)) return false
   if (!Array.isArray(m.files) || m.files.length < 1 || m.files.length > 8) return false

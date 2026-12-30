@@ -1,6 +1,7 @@
 // Beginner-facing behaviour: checks that happen before a big download, and things the plugin now sorts out by itself.
 import assert from 'node:assert/strict'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:net'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -85,6 +86,7 @@ async function withDesk(run) {
     const desk = new Desk({ get: () => null })
     desk.freeBytes = async () => null
     desk.prepareEngine = async () => 'engine'
+    desk.remote.urls = [] // the online list is not asked for
     return desk
   }
   try {
@@ -143,7 +145,7 @@ test('a download by the Quark client is waited for again after a restart, and th
       return desk
     }
     // The list has no share for either (taken down since the user began, say): what they chose is still waited for,
-    // because the file may be in the folder already, and nothing is fetched from overseas behind their back.
+    // because the file may be in the folder already.
     const first = fresh()
     await first.downloadModel(A, { autoStart: true, via: 'quark' })
     await first.downloadModel(B, { via: 'direct' })
@@ -165,6 +167,105 @@ test('a download by the Quark client is waited for again after a restart, and th
   })
 })
 
+test('an uncensored build is only ever fetched with Quark: asked for otherwise it says so, and an old download is turned over', async (t) => {
+  await withDesk(async (make) => {
+    const free = 'qwen3.5-4b-unc'
+    const first = make()
+    for (const via of [undefined, '', 'direct', 'hf']) await assert.rejects(first.downloadModel(free, { via }), err => err.status === 400 && /只能从夸克网盘下载/.test(err.message))
+    assert.deepEqual([first.jobs.list(), (await first.store.read()).pending], [[], {}], 'no failed job, nothing to try again')
+    // As 0.1.14 left it, cut short on its way from overseas.
+    await first.store.update({ onlineCatalog: false, quarkDir: tmpdir(), pending: { [free]: { autoStart: true, whole: true } } })
+    const real = globalThis.fetch
+    const asked = []
+    globalThis.fetch = async (url) => { asked.push(String(url)); throw new TypeError('fetch failed') }
+    try {
+      for (const desk of [make(), make()]) { // and the same again after another restart
+        t.after(() => desk.jobs.stopAll()) // a wait left running would keep the tests from ending
+        await desk.resumeDownload((await desk.store.read()).pending)
+        const [job, ...more] = desk.jobs.list()
+        for (let i = 0; i < 200 && !/夸克/.test(job.message) && job.status === 'running'; i++) await sleep(20)
+        assert.deepEqual([job.status, job.via, job.waiting, more.length], ['running', 'quark', true, 0], job.error)
+        assert.match(job.message, /在夸克网页里点「下载」/)
+        assert.deepEqual((await desk.store.read()).pending, { [free]: { autoStart: true, whole: true, via: 'quark' } })
+        desk.closing = true
+        desk.jobs.stopAll()
+        await sleep(50)
+      }
+      assert.deepEqual(asked, [])
+    } finally {
+      globalThis.fetch = real
+    }
+  })
+})
+
+test('importing by hand takes over from the wait for Quark, and only when the files are there', async (t) => {
+  await withDesk(async (make) => {
+    const free = 'qwen4-35b-a3b-q4-heretic'
+    const desk = make()
+    t.after(() => desk.jobs.stopAll())
+    const m = desk.lib.model(free)
+    const [main, shared] = m.files
+    m.files = [main, shared].map((f, i) => ({ ...f, size: 5, sha256: createHash('sha256').update(`file${i}`).digest('hex') }))
+    const kept = join(desk.paths.blobs, m.files[1].sha256) // the shared file, fetched from ModelScope already
+    await mkdir(desk.paths.blobs, { recursive: true })
+    await writeFile(kept, 'file1')
+    const [quarkDir, mine] = ['quark', 'mine'].map(d => join(desk.paths.root, d))
+    for (const d of [quarkDir, mine]) await mkdir(d)
+    await desk.store.update({ quarkDir })
+    let started = null
+    desk.startModel = (id) => { started = id }
+    const wait = await desk.downloadModel(free, { autoStart: true, via: 'quark' })
+    for (let i = 0; i < 200 && !wait.waiting; i++) await sleep(20)
+
+    await assert.rejects(desk.importModel(free, mine), /没有找到/)
+    assert.equal(wait.status, 'running', 'the wrong folder does not end the wait')
+    await writeFile(join(mine, main.path.split('/').pop()), 'file0')
+    const job = await desk.importModel(free, mine)
+    assert.deepEqual([job.kind, wait.status], ['import', 'cancelled'])
+    for (let i = 0; i < 200 && job.status === 'running'; i++) await sleep(20)
+    assert.equal(job.status, 'done', job.error)
+    await sleep(20)
+    assert.ok(await desk.lib.installed(m))
+    assert.equal(started, free, 'it was to start by itself when the download was done')
+    assert.deepEqual((await desk.store.read()).pending, {})
+  })
+})
+
+test('an import does not take over once the file from Quark is here, and the model starts once', async (t) => {
+  await withDesk(async (make) => {
+    const free = 'qwen3.5-4b-unc'
+    const desk = make()
+    t.after(() => desk.jobs.stopAll())
+    const mine = join(desk.paths.root, 'mine')
+    const empty = join(desk.paths.root, 'empty')
+    for (const d of [mine, empty]) await mkdir(d, { recursive: true })
+    const [f] = desk.lib.model(free).files
+    await writeFile(join(mine, f.path), 'x')
+    let imports = 0
+    let starts = 0
+    desk.lib.import = async () => { imports++ }
+    desk.startModel = () => { starts++ }
+    let finish
+    let current
+    desk.lib.download = (m, job) => { current = job; job.waiting = true; return new Promise(r => { finish = r }) }
+    const arrive = () => Object.assign(current, { waiting: false, arrived: true })
+
+    // It is here and being checked: whatever the folder holds.
+    const first = await desk.downloadModel(free, { autoStart: true, via: 'quark' })
+    for (let i = 0; i < 100 && !current; i++) await sleep(10)
+    arrive()
+    assert.equal(await desk.importModel(free, mine), first)
+    assert.equal(await desk.importModel(free, empty), first)
+    // It arrives, and is even done, while the folder is being looked through.
+    Object.assign(current, { waiting: true, arrived: false })
+    desk.lib.has = () => { arrive(); finish(); return true }
+    assert.equal(await desk.importModel(free, empty), first)
+    for (let i = 0; i < 100 && first.status === 'running'; i++) await sleep(10)
+    await sleep(50)
+    assert.deepEqual([first.status, imports, starts], ['done', 0, 1])
+  })
+})
+
 test('a finished file waiting in the client\'s folder is not refused for lack of room', async () => {
   await withDesk(async (make) => {
     const desk = make()
@@ -173,9 +274,6 @@ test('a finished file waiting in the client\'s folder is not refused for lack of
     desk.lib.download = hang
     await desk.updateSettings({ onlineCatalog: false, showUncensored: true, quarkDir: desk.paths.root.replace(/[^/\\]+$/, '') })
     const row = async () => (await desk.state()).models.find(m => m.id === free)
-    const direct = await desk.downloadModel(free, { via: 'direct' })
-    await sleep(50)
-    assert.match(direct.error, /硬盘空间不够/)
     assert.equal((await row()).fitsDisk, false)
     const job = await desk.downloadModel(free, { via: 'quark' })
     await sleep(50)

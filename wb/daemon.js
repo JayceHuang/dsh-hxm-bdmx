@@ -11,7 +11,10 @@ import { join } from 'node:path'
 import { Desk } from '../src/desk.js'
 import { searchRoots } from '../src/existing.js'
 import { json } from '../src/http.js'
+import { isRunningJob } from '../src/jobs.js'
 import { route } from '../src/routes.js'
+import { CURRENT } from '../src/update.js'
+import { countDaily } from './daily.js'
 import { workbuddyLink } from './link.js'
 
 /** WorkBuddy's first turn alone is about 34K tokens (measured 2026-12-10): 64K is the least that leaves room to work. */
@@ -29,7 +32,7 @@ export function dataRoot(env = process.env) {
 }
 export const infoFile = root => join(root, 'daemon.json')
 
-function alive(pid) {
+export function alive(pid) {
   try { process.kill(pid, 0); return true } catch (err) { return err.code === 'EPERM' }
 }
 
@@ -75,7 +78,8 @@ export async function runDaemon({ watch = [] } = {}) {
   const dshBlobs = join(process.env.DSH_HOME || join(homedir(), '.dsh'), 'local-model', 'blobs')
   desk = new Desk(null, { link, contexts: WB_CONTEXTS, roots: { ...searchRoots(), dsh: [dshBlobs] } })
   await link.read().catch(() => {})
-  // Nothing about this computer leaves it unless the user turns sharing on: WorkBuddy shows no notice asking first.
+  // Speed results stay on this computer unless the user turns sharing on: WorkBuddy shows no notice asking first. What
+  // does leave it by itself is one anonymous count a day (daily.js), until the user switches that off.
   await desk.store.update(cur => (cur.shareBench === true ? {} : { shareBench: false }))
 
   const token = randomBytes(24).toString('hex')
@@ -94,6 +98,8 @@ export async function runDaemon({ watch = [] } = {}) {
         if (pid > 0 && alive(pid)) watched.add(pid)
         return json(res, 200, { ok: true })
       }
+      // A newer plugin takes over (client.js). Windows has no signal that lets a process end in its own time.
+      if (path === 'quit') { json(res, 200, { ok: true }); return void close('a newer version takes over') }
       if (path === 'link') return json(res, 200, await link.read())
       if (!ALLOWED.has(path)) return json(res, 404, { error: '接口不存在' })
       await route(desk, req, res, path, url.searchParams)
@@ -106,7 +112,7 @@ export async function runDaemon({ watch = [] } = {}) {
   const port = server.address().port
   const file = infoFile(root)
   const tmp = `${file}.${process.pid}.tmp`
-  await writeFile(tmp, JSON.stringify({ pid: process.pid, port, token }), { mode: 0o600 })
+  await writeFile(tmp, JSON.stringify({ pid: process.pid, port, token, version: CURRENT }), { mode: 0o600 })
   await rename(tmp, file)
   console.log(`${new Date().toISOString()} daemon ${process.pid} on 127.0.0.1:${port}, watching ${[...watched].join(',') || 'nothing'}`)
 
@@ -116,8 +122,15 @@ export async function runDaemon({ watch = [] } = {}) {
     console.log(`${new Date().toISOString()} closing: ${why}`)
     // The entry stays in models.json: WorkBuddy keeps the user's choice, and the next start brings the model back.
     desk.closing = true
+    // A start that is cut short is noted like a download that is to start by itself (resumeDownload takes both up again).
+    const starting = desk.jobs.list().filter(j => isRunningJob(j) && j.kind === 'start' && !desk.jobs.controllers.get(j.id)?.signal.aborted)
     desk.jobs.stopAll()
-    await Promise.race([desk.server.stop(), new Promise(r => setTimeout(r, 10_000))])
+    const noted = async () => {
+      for (const j of starting) await desk.setPending(j.target, true)
+      while (desk.jobs.list().some(isRunningJob)) await new Promise(r => setTimeout(r, 20)) // each writes itself down first
+      await desk.store.queue
+    }
+    await Promise.race([Promise.allSettled([desk.server.stop(), noted()]), new Promise(r => setTimeout(r, 10_000))])
     server.close()
     const rec = JSON.parse(await readFile(file, 'utf8').catch(() => '{}'))
     if (rec.pid === process.pid) await rm(file, { force: true })
@@ -130,6 +143,7 @@ export async function runDaemon({ watch = [] } = {}) {
     if (!watched.size) close('WorkBuddy is gone')
   }, WATCH_MS).unref?.()
 
+  countDaily(desk)
   await resume(desk)
 }
 

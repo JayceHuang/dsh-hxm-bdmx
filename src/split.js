@@ -174,18 +174,8 @@ export async function splitCost(blobsDir, f) {
 }
 
 /**
- * Whether a source the user added has the file we want. Hugging Face and its mirrors name a file's SHA-256 before they
- * send it; one that serves another upload of the same length would otherwise show only after all of it is here.
- */
-async function hasOurFile(source, sha256, signal) {
-  const res = await fetch(source.url, { method: 'HEAD', redirect: 'manual', signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]) }).catch(() => null)
-  const named = /^(?:W\/)?"?([0-9a-f]{64})"?$/i.exec(res?.headers.get('x-linked-etag') || '')?.[1]
-  return !named || named.toLowerCase() === sha256.toLowerCase()
-}
-
-/**
  * Make sure blobs/<sha256> exists, downloading it as parallel ranges from the sources.
- * @param {{blobsDir:string, sha256:string, size:number, sources:{name:string,url:string,own?:boolean}[], signal:AbortSignal, onBytes?:(n:number)=>void, onSource?:(name:string)=>void, onStatus?:(text:string)=>void, waitMs?:number, slowMs?:number}} o
+ * @param {{blobsDir:string, sha256:string, size:number, sources:{name:string,url:string}[], signal:AbortSignal, onBytes?:(n:number)=>void, onSource?:(name:string)=>void, onStatus?:(text:string)=>void, waitMs?:number, slowMs?:number}} o
  */
 export async function ensureSplitBlob(o) {
   const target = blobPath(o.blobsDir, o.sha256)
@@ -210,8 +200,7 @@ export async function ensureSplitBlob(o) {
         throw new Error(`没法在硬盘上建下载文件：${plainNetError(err)}`)
       }
     }
-    const ours = await Promise.all(o.sources.map(s => !s.own || hasOurFile(s, o.sha256, o.signal)))
-    const sources = o.sources.filter((s, i) => ours[i])
+    const { sources } = o
     const from = () => o.onSource?.(`${sources[0]?.name || '下载源'}（多线程）`)
     from()
     const have = await readRecord(record, o.size)
@@ -248,7 +237,7 @@ export async function ensureSplitBlob(o) {
     if ((await hashFile(work, { signal: o.signal })) !== o.sha256.toLowerCase()) {
       await rm(work, { force: true })
       await rm(record, { force: true })
-      throw new Error('下载到的文件没有通过核对，已经删掉。请再下载一次；还是这样的话，看看设置里有没有自己填的下载源，或者更新插件。')
+      throw new Error('下载到的文件没有通过核对，已经删掉。请再下载一次；还是这样的话，更新插件。')
     }
     await rename(work, target)
     await rm(record, { force: true })

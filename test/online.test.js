@@ -50,6 +50,8 @@ test('the list can add models and reword bundled ones, never change their files'
   for (const m of bundled) assert.equal(validModel(m), true, `${m.id}: the bundled catalog meets the same rules`)
   assert.equal(validModel(newModel({ id: 'demo-7b-q4.' })), false, 'no trailing dot in an id')
   assert.equal(validModel(newModel({ repo: '../x' })), false)
+  assert.equal(validModel(newModel({ hfRevision: 'main' })), false, 'a commit, not a branch')
+  assert.equal(mergeCatalog([], [newModel({ hfRevision: 'c'.repeat(40) })])[0].hfRevision, 'c'.repeat(40), 'a new model keeps its Hugging Face commit')
   assert.equal(validModel(newModel({ repo: 'a/..' })), false)
   assert.equal(validModel(newModel({ files: [{ path: 'a\\b.gguf', size: 4 * G, sha256: sha('b') }] })), false, 'no backslashes')
   assert.equal(validModel(newModel({ files: [{ path: 'x/A.gguf', size: 2 * G, sha256: sha('b') }, { path: 'y/a.gguf', size: 2 * G, sha256: sha('c') }] })), false, 'two files that would land on the same name')

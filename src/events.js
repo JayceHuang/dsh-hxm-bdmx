@@ -7,7 +7,7 @@
 import { failureKind } from './bench.js'
 import { hasCard } from './fit.js'
 import { detectHardware } from './hardware.js'
-import { CURRENT, monthlyId } from './update.js'
+import { channelHeader, CURRENT, monthlyId } from './update.js'
 
 export const EVENT_URL = 'https://bdmx.ai/api/local-model/event'
 const TIMEOUT_MS = 5000
@@ -30,7 +30,7 @@ export async function noteEvent(desk, ev, modelId, kind = '', { url = EVENT_URL,
     const fields = await eventFields(desk, ev, modelId, kind, now)
     // Reading the hardware can take seconds on Windows: the switch may have gone off meanwhile.
     if (desk.closing || (await desk.store.read()).checkUpdates === false) return false
-    const res = await fetchImpl(`${url}?${new URLSearchParams(fields)}`, { signal: AbortSignal.timeout(TIMEOUT_MS), redirect: 'error' })
+    const res = await fetchImpl(`${url}?${new URLSearchParams(fields)}`, { headers: channelHeader('dsh'), signal: AbortSignal.timeout(TIMEOUT_MS), redirect: 'error' })
     return res.ok
   } catch {
     return false

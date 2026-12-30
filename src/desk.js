@@ -2,15 +2,14 @@
 // Start, stop and delete run one at a time (this.exclusive), so a delete can never pull files out from under a
 // starting server and a stop can never be undone by a start that was still registering.
 import { randomBytes } from 'node:crypto'
-import { dirname, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { assertRoom, DISK_MARGIN, diskSpace, importBytes, sameDisk } from './disk.js'
-import { parseSources } from './download.js'
 import { noteEvent, noteOverflow, noteStartFailure } from './events.js'
 import { CONTEXTS, fitModel, hasCard, rankCatalog, vramShortage } from './fit.js'
 import { availableBytes, promptCacheMiB, ramShortage } from './memory.js'
 import { detectHardware, vramUsedMB } from './hardware.js'
 import { Jobs, isRunningJob } from './jobs.js'
-import { findIn, Library, loadFamilies } from './library.js'
+import { findIn, Library, loadFamilies, quarkOnly } from './library.js'
 import { locateModel, scanExisting, searchRoots } from './existing.js'
 import { dshLink } from './link.js'
 import { cancelMeasure, cancelSharing, measure, noteFailure, setSharing } from './measure.js'
@@ -25,6 +24,8 @@ import { checkUpdate } from './update.js'
 
 const busyError = msg => Object.assign(new Error(msg), { status: 409 })
 const badRequest = msg => Object.assign(new Error(msg), { status: 400 })
+/** The settings that are switches, and what the page calls them. */
+const SWITCHES = Object.entries({ thinking: '思考模式', makeDefault: '默认模型', showUncensored: '去拒答版', checkUpdates: '检查更新', onlineCatalog: '联网更新', shareBench: '埋点' })
 const sleep = ms => new Promise(r => setTimeout(r, ms))
 
 export class Desk {
@@ -139,7 +140,7 @@ export class Desk {
     for (const r of ranked.rows) {
       const { installed, found, missingBytes, fitsDisk } = disk.get(r.id)
       models.push({
-        id: r.id, name: r.name, family: r.family || '', grade: r.grade || '', quant: r.quant, tagline: r.tagline, tested: r.tested, uncensored: Boolean(r.uncensored), overseas: r.source === 'hf', quark: r.quark || '', quarkNeeds: r.quark ? shareNeeds(this.lib.shareBytes(r)) : '', fit: r.fit,
+        id: r.id, name: r.name, family: r.family || '', grade: r.grade || '', quant: r.quant, tagline: r.tagline, tested: r.tested, uncensored: Boolean(r.uncensored), quark: r.quark || '', quarkNeeds: r.quark ? shareNeeds(this.lib.shareBytes(r), this.lib.sharedBytes(r)) : '', fit: r.fit,
         files: r.files.map(f => f.path),
         diskBytes: r.files.reduce((a, f) => a + f.size, 0),
         missingBytes,
@@ -223,13 +224,15 @@ export class Desk {
    * autoStart: start the model as soon as the download finishes, even if the page was closed meanwhile.
    * The download is remembered until it finishes or the user cancels it, so a DSH that was closed (or crashed)
    * half way picks it up again on the next start.
-   * via 'quark': the user fetches the file with the Quark client and this waits for it (quark.js).
+   * via 'quark': the user fetches the file with the Quark client and this waits for it (quark.js). The only way for an
+   * uncensored build.
    */
   async downloadModel(id, { autoStart = false, via = '' } = {}) {
     const m = this.lib.model(id)
     this.assertSupported(m)
     this.assertListed(m)
     if (via !== 'quark') via = ''
+    if (m.uncensored && !via) throw quarkOnly(m)
     return this.jobs.start({ key: `model:${id}`, kind: 'download', label: `下载 ${m.name}`, target: id, autoStart, via }, async (job, signal) => {
       await this.setPending(id, autoStart, via)
       try {
@@ -237,7 +240,7 @@ export class Desk {
         const settings = await this.store.read()
         assertRoom(await this.freeBytes(), await this.lib.roomBytes(m, await this.clientLinks(settings, via)), '下载')
         await this.prepareEngine(job, signal)
-        await this.lib.download(m, job, signal, { ownSources: settings.ownSources, folder: via ? async () => clientFolder((await this.store.read()).quarkDir) : null })
+        await this.lib.download(m, job, signal, { folder: via ? async () => clientFolder((await this.store.read()).quarkDir) : null })
         this.staleCatalog() // if the list dropped this model meanwhile, the next read keeps it as an installed one
         noteEvent(this, 'download', m.id)
       } catch (err) {
@@ -277,7 +280,10 @@ export class Desk {
     await this.clearPending(id)
   }
 
-  /** Import from a folder the user typed, or (no folder) from the files found in another app on this computer. */
+  /**
+   * Import from a folder the user typed, or (no folder) from the files found in another app on this computer. It takes
+   * over from a download that is waiting for the Quark client, once every file it needs is known to be there.
+   */
   async importModel(id, dir, { autoStart = false } = {}) {
     const m = this.lib.model(id)
     this.assertSupported(m)
@@ -291,10 +297,27 @@ export class Desk {
       if (!found) throw Object.assign(new Error('没有在电脑里找到这个模型，请填写模型文件所在的文件夹'), { status: 400 })
       locate = async name => found.files[name] || null
     }
+    const before = this.jobs.active(`model:${id}`)
+    const over = before?.via === 'quark'
+    if (over) {
+      const missing = []
+      for (const f of m.files) if (!(await locate(basename(f.path))) && !this.lib.has(f)) missing.push(basename(f.path))
+      // Only while it does nothing but wait. With the file here, being checked or installed, it goes on by itself.
+      if (!before.waiting) return before
+      if (missing.length) throw badRequest(`文件夹里没有找到 ${missing.join('、')}，还在等夸克下载`)
+      autoStart ||= before.autoStart
+      this.jobs.cancel(before.id) // not by the user: until the import is done the download stays on record
+      while (isRunningJob(before)) await sleep(20)
+    }
     return this.jobs.start({ key: `model:${id}`, kind: 'import', label: `导入 ${m.name}`, target: id, autoStart }, async (job, signal) => {
-      if (found) assertRoom(await this.freeBytes(), await importBytes(this.paths.root, m, found), '复制')
-      await this.prepareEngine(job, signal)
-      await this.lib.import(m, locate, job, signal)
+      try {
+        if (found) assertRoom(await this.freeBytes(), await importBytes(this.paths.root, m, found), '复制')
+        await this.prepareEngine(job, signal)
+        await this.lib.import(m, locate, job, signal)
+      } catch (err) {
+        if (over && job.userCancelled) await this.clearPending(id) // both given up
+        throw err
+      }
       this.staleCatalog()
       await this.clearPending(id)
       if (autoStart) this.startAfterCurrent(id).catch(() => {})
@@ -417,25 +440,22 @@ export class Desk {
 
   async updateSettings(patch) {
     const next = {}
+    // Yes or no and nothing else: the text "false" would be read as a yes. All of them before anything is changed.
+    for (const [key, name] of SWITCHES) if (patch[key] !== undefined && typeof patch[key] !== 'boolean') throw badRequest(`「${name}」只能是开或关（true 或 false）`)
     if (patch.port !== undefined) {
       const port = Number(patch.port)
       if (!Number.isInteger(port) || port < 1024 || port > 65535) throw Object.assign(new Error('端口要在 1024 到 65535 之间'), { status: 400 })
       next.port = port
     }
-    if (patch.thinking !== undefined) next.thinking = Boolean(patch.thinking)
+    if (patch.thinking !== undefined) next.thinking = patch.thinking
     if (patch.idleMinutes !== undefined && (next.idleMinutes = cleanIdle(patch.idleMinutes)) === null) throw badRequest('空闲休息的时间不在可选范围里')
     if (patch.context !== undefined && ![0, ...CONTEXTS].includes(next.context = patch.context)) throw badRequest('对话长度不在可选范围里')
-    if (patch.makeDefault !== undefined) next.makeDefault = Boolean(patch.makeDefault)
-    if (patch.showUncensored !== undefined) next.showUncensored = Boolean(patch.showUncensored)
-    if (patch.ownSources !== undefined) next.ownSources = parseSources(patch.ownSources)
+    if (patch.makeDefault !== undefined) next.makeDefault = patch.makeDefault
+    if (patch.showUncensored !== undefined) next.showUncensored = patch.showUncensored
     if (patch.quarkDir !== undefined) next.quarkDir = await typedFolder(patch.quarkDir)
-    if (patch.checkUpdates !== undefined) next.checkUpdates = Boolean(patch.checkUpdates)
-    if (patch.onlineCatalog !== undefined) { next.onlineCatalog = Boolean(patch.onlineCatalog); this.staleCatalog() }
-    // Consent is a plain yes or no: anything else ("false", 1, an object) is refused instead of read as a yes.
-    if (patch.shareBench !== undefined) {
-      if (typeof patch.shareBench !== 'boolean') throw badRequest('埋点开关只能是开或关')
-      await setSharing(this, patch.shareBench)
-    }
+    if (patch.checkUpdates !== undefined) next.checkUpdates = patch.checkUpdates
+    if (patch.onlineCatalog !== undefined) { next.onlineCatalog = patch.onlineCatalog; this.staleCatalog() }
+    if (patch.shareBench !== undefined) await setSharing(this, patch.shareBench)
     return this.store.update(next)
   }
 
@@ -464,7 +484,8 @@ export class Desk {
       if (!m) await this.clearPending(id)
       // Downloaded, but DSH closed before the promised start: do that now.
       else if (await this.lib.installed(m)) await (autoStart ? this.startAfterCurrent(id) : this.clearPending(id))
-      else await this.downloadModel(id, { autoStart, via: entry?.via }).catch(() => {})
+      // An uncensored build that an older version was fetching from overseas: from now on this waits for Quark instead.
+      else await this.downloadModel(id, { autoStart, via: m.uncensored ? 'quark' : entry?.via }).catch(() => {})
     }
   }
 

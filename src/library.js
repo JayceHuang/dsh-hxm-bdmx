@@ -26,6 +26,9 @@ async function statOf(file) {
   try { return await stat(file) } catch { return null }
 }
 
+/** Said to whoever asks for an uncensored build any other way, such as a page left open since an older version. */
+export const quarkOnly = m => Object.assign(new Error(`${m.name} 只能从夸克网盘下载，插件不再从海外下。请刷新「本地模型」页面，再点一次「下载并启动」，按提示在夸克里下载`), { status: 400 })
+
 export class Library {
   /** How often to look for the file the Quark client downloads (the tests look faster). */
   lookEveryMs = 3000
@@ -85,26 +88,35 @@ export class Library {
   }
 
   /**
-   * Where a file is fetched from, and whether in parallel pieces (split.js), which is how the files only Hugging Face
-   * has get here. A build from there may share a file byte for byte with an official model in the list (the Qwen4
-   * embedding shard, 11.5 GB): ModelScope has that one, so it is asked first, like for the official model.
+   * Where a file is fetched from, and whether in parallel pieces (split.js), which is how files only Hugging Face has
+   * get here. An uncensored build is never fetched from overseas (2026-12-30): its own files come from its Quark share
+   * and have no address here; one it shares byte for byte with an official model in the list (the Qwen4 embedding
+   * shard, 11.5 GB) comes from ModelScope, and only from there.
    */
-  origin(m, f, ownSources = []) {
-    const sources = modelSources(m.repo, f.path, m.revision, m.source, ownSources)
-    for (const x of m.source === 'hf' ? this.catalog : []) {
-      const same = x.source !== 'hf' && x.files.find(y => y.sha256 === f.sha256)
-      if (same) return { split: false, sources: [modelSources(x.repo, same.path, x.revision)[0], ...sources] }
+  origin(m, f) {
+    if (m.uncensored) {
+      for (const x of this.catalog) {
+        const same = !x.uncensored && x.source !== 'hf' && x.files.find(y => y.sha256 === f.sha256)
+        if (same) return { split: false, sources: [modelSources(x.repo, same.path, x.revision)[0]] }
+      }
+      return { split: false, sources: [] }
     }
-    return { split: m.source === 'hf', sources }
+    return { split: m.source === 'hf', sources: modelSources(m.repo, f.path, m.revision, m.source, m.hfRevision) }
   }
 
   /** What a file still costs, counting a partial one already on disk: bytes to fetch, and new disk space. */
   async cost(m, f) {
     const blob = blobPath(this.paths.blobs, f.sha256)
     if (existsSync(blob)) return { fetch: 0, disk: 0 }
+    if (this.inShare(m, f)) return { fetch: f.size, disk: f.size } // what an older plugin fetched from overseas is of no use
     if (this.origin(m, f).split) return splitCost(this.paths.blobs, f)
     const left = f.size - ((await statOf(`${blob}.part`))?.size || 0)
     return { fetch: left, disk: left }
+  }
+
+  /** Whether a file is in the blob store: finished, for this model or another one that has it too. */
+  has(f) {
+    return existsSync(blobPath(this.paths.blobs, f.sha256))
   }
 
   /** Bytes not yet in the blob store (for display). */
@@ -173,9 +185,9 @@ export class Library {
     return (await this.ownFiles(m, waiting)).reduce((n, f) => n + f.bytes, 0)
   }
 
-  /** Whether the author's Quark share of a build has this file: only what no source in China has is in there. */
+  /** Whether the author's Quark share of a build has this file: only what ModelScope does not have is in there. */
   inShare(m, f) {
-    return this.origin(m, f).split
+    return Boolean(m.uncensored) && !this.origin(m, f).sources.length
   }
 
   /** What fetching a build from its share puts into the user's own drive. */
@@ -183,15 +195,21 @@ export class Library {
     return m.files.reduce((n, f) => n + (this.inShare(m, f) ? f.size : 0), 0)
   }
 
+  /** What such a build takes from ModelScope by itself: the rest. */
+  sharedBytes(m) {
+    return m.files.reduce((n, f) => n + f.size, 0) - this.shareBytes(m)
+  }
+
   /** folder: set when the user fetches with the Quark client; answers with where it saves to (clientFolder in quark.js). */
-  async download(m, job, signal, { ownSources = [], folder = null } = {}) {
-    const byClient = f => Boolean(folder) && this.inShare(m, f) && !existsSync(blobPath(this.paths.blobs, f.sha256))
+  async download(m, job, signal, { folder = null } = {}) {
+    const byClient = f => this.inShare(m, f) && !existsSync(blobPath(this.paths.blobs, f.sha256))
     const [late, now] = [m.files.filter(byClient), m.files.filter(f => !byClient(f))]
+    if (late.length && !folder) throw quarkOnly(m)
     job.total = this.missingBytes({ files: now })
     job.done = job.total - (await this.remainingBytes({ ...m, files: now })) // a resumed download starts where it stopped
     const shas = {}
     for (const f of now) {
-      const { split, sources } = this.origin(m, f, ownSources)
+      const { split, sources } = this.origin(m, f)
       const o = {
         blobsDir: this.paths.blobs, sha256: f.sha256, size: f.size, sources, signal,
         onBytes: n => { job.done += n },
@@ -252,6 +270,14 @@ export class Library {
     for (const f of m.files) {
       const name = basename(f.path)
       const candidate = await locate(name)
+      // The file a Qwen4 build shares with the official one is not in its Quark share: ours will do, once checked.
+      if (!candidate && this.has(f)) {
+        job.message = `正在校验 ${name}（大文件需要一两分钟）`
+        if ((await hashFile(blobPath(this.paths.blobs, f.sha256), { signal, onBytes: n => { job.done += n } })) !== f.sha256) throw new Error(`${name} 被其他软件改动了，内容和原来对不上，没有导入`)
+        await placeBlob(blobPath(this.paths.blobs, f.sha256), this.fileDest(m, f))
+        shas[name] = f.sha256
+        continue
+      }
       if (!candidate) throw new Error(`文件夹里没有找到 ${name}`)
       job.message = `正在校验 ${name}（大文件需要一两分钟）`
       const sha = await adoptFile(candidate, { blobsDir: this.paths.blobs, sha256s: [f.sha256, ...(f.altSha256 || [])], size: f.size, signal, onBytes: n => { job.done += n } })

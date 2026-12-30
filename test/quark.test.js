@@ -36,6 +36,7 @@ test('the user is told which folder to pick: Downloads by its Chinese name, unle
 
 test('what a share asks for is said with the room it takes in the drive', () => {
   assert.match(shareNeeds(2.5 * 1024 ** 3), /同一个账号.*2\.5G.*放得下/)
+  assert.match(shareNeeds(23 * 1024 ** 3, 10.7 * 1024 ** 3), /主文件.*10\.7G 的共用文件由插件自动从魔搭补.*23\.0G/)
   assert.match(shareNeeds(15.7 * 1024 ** 3), /15\.7G.*放不下这个模型/)
 })
 

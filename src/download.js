@@ -14,24 +14,22 @@ const ROUNDS = 3
 
 /**
  * Candidate URLs for a model file, fastest in China first. ModelScope is pinned to the commit our hashes came from;
- * the Hugging Face fallbacks can only follow main, so a changed upload there fails verification instead of slipping in.
+ * the Hugging Face fallbacks to hfRevision, the same files' commit there (its ids differ from ModelScope's). An entry
+ * without one follows main, where a changed upload fails verification instead of slipping in.
  * source 'hf': the repo only exists on Hugging Face, so both the mirror and HF itself are pinned to the revision.
- * `own`: Hugging Face-style mirrors the user added (their own mirror or company proxy), tried first for 'hf' repos.
- * They are safe to trust that far because every file is checked against the catalog SHA-256 before it is used.
  */
-export function modelSources(repo, path, revision = 'master', source = 'modelscope', own = []) {
+export function modelSources(repo, path, revision = 'master', source = 'modelscope', hfRevision = 'main') {
   const p = path.split('/').map(encodeURIComponent).join('/')
   if (source === 'hf') {
     return [
-      ...own.map(base => ({ own: true, name: `你的下载源 ${new URL(base).host}`, url: `${base}/${repo}/resolve/${revision}/${p}` })),
       { name: 'HF 镜像', url: `https://hf-mirror.com/${repo}/resolve/${revision}/${p}` },
       { name: 'Hugging Face', url: `https://huggingface.co/${repo}/resolve/${revision}/${p}` },
     ]
   }
   return [
     { name: '魔搭', url: `https://modelscope.cn/models/${repo}/resolve/${revision}/${p}` },
-    { name: 'HF 镜像', url: `https://hf-mirror.com/${repo}/resolve/main/${p}` },
-    { name: 'Hugging Face', url: `https://huggingface.co/${repo}/resolve/main/${p}` },
+    { name: 'HF 镜像', url: `https://hf-mirror.com/${repo}/resolve/${hfRevision}/${p}` },
+    { name: 'Hugging Face', url: `https://huggingface.co/${repo}/resolve/${hfRevision}/${p}` },
   ]
 }
 
@@ -285,22 +283,4 @@ export async function adoptFile(file, { blobsDir, sha256s, size, signal, onBytes
   await placeBlob(file, blobPath(blobsDir, digest), onCopy)
   signal?.throwIfAborted() // a copy cannot be cut short: cancelled meanwhile, it ends here
   return digest
-}
-
-/** User-added download mirrors: http(s) base URLs only, no query or credentials, at most 3, trailing slash removed. */
-export function parseSources(list) {
-  const bad = msg => Object.assign(new Error(msg), { status: 400 })
-  if (!Array.isArray(list)) throw bad('下载源格式不对')
-  const out = []
-  for (const raw of list) {
-    const text = String(raw || '').trim()
-    if (!text) continue
-    let u
-    try { u = new URL(text) } catch { throw bad(`不是有效的网址：${text}`) }
-    if (u.protocol !== 'https:' && u.protocol !== 'http:') throw bad('下载源要以 https:// 或 http:// 开头')
-    if (u.username || u.password || u.search || u.hash) throw bad('下载源里不要带账号密码或问号后面的参数')
-    out.push(u.origin + u.pathname.replace(/\/+$/, ''))
-  }
-  if (out.length > 3) throw bad('最多填 3 个下载源')
-  return [...new Set(out)]
 }

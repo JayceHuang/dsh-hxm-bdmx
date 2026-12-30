@@ -7,28 +7,23 @@ import { ImportForm, JobProgress } from './models.jsx'
 import { attempt, Button, toast } from './ui.jsx'
 import { FitBadge, fitMeaning, Meter, ModelMark } from './viz.jsx'
 
-/**
- * Two ways to the same file, each with what it asks of the user. The direct one comes first: it asks for nothing, and it
- * was the faster one on the author's Mac (2.5 GB in 3:21, against 8:54 with a paying Quark account, 2026-12-23).
- */
-function WhereFrom({ model, folder, onPick, onCancel }) {
+/** What fetching an uncensored build from Quark, the only place that has them, asks of the user; then the way there. */
+function FromQuark({ model, folder, onPick, onCancel }) {
   return (
     <div className="lm-import">
       <div className="lm-row">
-        <strong className="lm-grow lm-small">从哪里下载？下到的是同一个文件</strong>
+        <strong className="lm-grow lm-small">从夸克网盘下载</strong>
         <Button small kind="ghost" onClick={onCancel}>取消</Button>
       </div>
-      <div className="lm-row lm-top">
-        <Button small kind="primary" className="lm-way" onClick={() => onPick('direct')}>海外直连</Button>
-        <span className="lm-small lm-muted">先试这个：不用登录，也不用会员。快慢看你的网络，断了会接着下，随时可以取消。</span>
-      </div>
-      <div className="lm-row lm-top">
-        <a className="lm-btn lm-btn-normal lm-btn-sm lm-way" href={model.quark} target="_blank" rel="noreferrer" onClick={() => onPick('quark')}>夸克网盘</a>
-        <div className="lm-small lm-muted lm-grow">
-          <p>海外下不动、又有夸克会员的，选这个。会打开夸克的网页，在网页里点「下载」按钮，夸克问存到哪里时，选{folder.text}。下完会自动装好。</p>
-          <p>{model.quarkNeeds}</p>
+      {model.quark ? (
+        <div className="lm-row lm-top">
+          <a className="lm-btn lm-btn-primary lm-btn-sm lm-way" href={model.quark} target="_blank" rel="noreferrer" onClick={onPick}>打开夸克网盘</a>
+          <div className="lm-small lm-muted lm-grow">
+            <p>会打开夸克的网页，在网页里点「下载」按钮，夸克问存到哪里时，选{folder.text}。下完会自动装好。</p>
+            <p>{model.quarkNeeds}</p>
+          </div>
         </div>
-      </div>
+      ) : <p className="lm-small lm-warn">这个模型的夸克分享暂时用不了，过几天再来看看。电脑里已有文件的话，用「详情」里的「导入已有文件」。</p>}
     </div>
   )
 }
@@ -52,7 +47,7 @@ function QuarkWait({ share, dir, reload }) {
 function PickRow({ model, pick, state, busy, reload, onStart }) {
   const [open, setOpen] = React.useState(false)
   const [importing, setImporting] = React.useState(false)
-  // Set while the user picks where to download from: { autoStart }.
+  // Set while the user reads what Quark asks of them: { autoStart }.
   const [choosing, setChoosing] = React.useState(null)
   const { server, jobs } = state
   const fit = model.fit
@@ -63,9 +58,9 @@ function PickRow({ model, pick, state, busy, reload, onStart }) {
   const blocked = fit.level === 'no' || model.needsUpdate
   const size = gb(model.missingBytes || model.diskBytes)
 
-  // via: 'quark' or 'direct'. A build that is in both places asks first, a retry goes the way it went before.
+  // via: 'quark' once the user has read what that asks of them, which an uncensored build shows first.
   const fetchIt = (autoStart, via) => {
-    if (model.quark && !via) return setChoosing({ autoStart })
+    if (model.uncensored && !via) return setChoosing({ autoStart })
     setChoosing(null)
     return attempt(() => post('model/download', { id: model.id, autoStart, via })).then((r) => { if (r && autoStart) toast(via === 'quark' ? '在夸克网页里点「下载」，下完会自动装好并启动' : '开始下载，下完会自动启动'); reload() })
   }
@@ -107,10 +102,9 @@ function PickRow({ model, pick, state, busy, reload, onStart }) {
           <button type="button" className="lm-link" aria-expanded={open} onClick={() => setOpen(v => !v)}>{open ? '收起' : '详情'}</button>
         </div>
       </div>
-      {choosing && !fetching && !model.installed ? <WhereFrom model={model} folder={state.quarkFolder} onPick={via => fetchIt(choosing.autoStart, via)} onCancel={() => setChoosing(null)} /> : null}
+      {choosing && !fetching && !model.installed ? <FromQuark model={model} folder={state.quarkFolder} onPick={() => fetchIt(choosing.autoStart, 'quark')} onCancel={() => setChoosing(null)} /> : null}
       {starting ? <JobProgress job={starting} onChanged={reload} /> : null}
-      <JobProgress job={job} onChanged={reload} onRetry={job?.kind === 'download' ? () => fetchIt(job.autoStart, job.via || 'direct') : model.found ? useFound : () => { setOpen(true); setImporting(true) }} />
-      {fetching && job.kind === 'download' && model.quark && job.via !== 'quark' ? <p className="lm-small lm-muted">下不动的话，有夸克会员的可以先取消，再点一次下载，改走夸克网盘。</p> : null}
+      <JobProgress job={job} onChanged={reload} onRetry={job?.kind === 'download' ? () => fetchIt(job.autoStart, job.via) : model.found ? useFound : () => { setOpen(true); setImporting(true) }} />
       {fetching && job.via === 'quark' && !job.arrived ? <QuarkWait share={model.quark} dir={state.quarkFolder?.dir || ''} reload={reload} /> : null}
       {open ? (
         <div className="lm-pick-more">
@@ -119,14 +113,14 @@ function PickRow({ model, pick, state, busy, reload, onStart }) {
             {fit.budgetBytes ? <Meter dense label={`内存：${model.name}`} value={fit.needBytes} limit={fit.budgetBytes} valueText={gb(fit.needBytes)} limitText={gb(fit.budgetBytes)} /> : null}
             <span className="lm-small lm-muted">{fit.reason}{fit.level !== 'no' ? `，对话长度 ${fit.context / 1024}K` : ''} · 占硬盘 {gb(model.diskBytes)}{model.tested ? ' · 我们实测过' : ''}</span>
           </div>
-          {model.overseas && !model.installed ? <p className="lm-small lm-warn">从海外的 Hugging Face 下载，国内网络可能很慢。{model.quark ? '下不动的话，有夸克会员的可以改走夸克网盘。' : ''}电脑里已有文件的话，用「导入已有文件」更快。</p> : null}
+          {model.uncensored && !model.installed ? <p className="lm-small lm-warn">模型文件只能从夸克网盘下载。电脑里已有文件的话，用「导入已有文件」更快。</p> : null}
           <div className="lm-row lm-wrap">
             {!model.installed && !fetching ? <Button small disabled={blocked || model.fitsDisk === false} onClick={() => fetchIt(false)}>只下载，先不启动</Button> : null}
-            {!model.installed && !fetching ? <Button small disabled={blocked} onClick={() => setImporting(v => !v)}>导入已有文件</Button> : null}
+            {!model.installed && (!fetching || job.waiting) ? <Button small disabled={blocked} onClick={() => setImporting(v => !v)}>导入已有文件</Button> : null}
             {model.installed && !running && !starting ? <Button small onClick={remove}>删除</Button> : null}
             {!model.installed && !fetching && model.freedOnDelete ? <Button small onClick={remove}>{`清掉没下完的部分（${gb(model.freedOnDelete)}）`}</Button> : null}
           </div>
-          {importing && !fetching ? <ImportForm model={model} onDone={() => { setImporting(false); reload() }} onCancel={() => setImporting(false)} /> : null}
+          {importing && (!fetching || job.waiting) ? <ImportForm model={model} onDone={() => { setImporting(false); reload() }} onCancel={() => setImporting(false)} /> : null}
         </div>
       ) : null}
     </li>

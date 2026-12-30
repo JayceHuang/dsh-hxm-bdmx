@@ -64,7 +64,7 @@ function UncensoredIntro({ reload }) {
     <Card title="去拒答版是什么">
       <p className="lm-muted">它们是社区作者在千问官方模型上修改出来的版本，去掉了「拒绝回答」的限制，俗称越狱版。大小和对应的官方版差不多。</p>
       <Callout tone="warn" title="用之前要知道">
-        可能生成不当内容，用在什么场合请自己把关。大的要下 30G 左右，从海外的 Hugging Face 下，国内网络可能很慢。下不动的话，有夸克会员的可以改从夸克网盘下。
+        可能生成不当内容，用在什么场合请自己把关。只能从夸克网盘下载，要先装好夸克的客户端。大的要下 30G 左右，没有夸克会员的网盘放不下。
       </Callout>
       <div className="lm-row">
         <Button kind="primary" onClick={() => attempt(() => post('settings', { showUncensored: true })).then(reload)}>我了解了，显示去拒答版</Button>

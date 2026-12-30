@@ -12,8 +12,6 @@ const CONTEXT = [[0, '自动'], [32768, '32K'], [65536, '64K'], [131072, '128K']
 export function Settings({ state, reload, onClose }) {
   const [port, setPort] = React.useState(String(state.settings.port))
   const [log, setLog] = React.useState(null)
-  const [sources, setSources] = React.useState((state.settings.ownSources || []).join('\n'))
-  const savedSources = (state.settings.ownSources || []).join('\n')
   React.useEffect(() => { setPort(String(state.settings.port)) }, [state.settings.port])
   const save = patch => attempt(() => post('settings', patch), '已保存，下次启动模型时生效').then(reload)
   const showLog = async () => {
@@ -62,14 +60,6 @@ export function Settings({ state, reload, onClose }) {
         <span className="lm-small lm-muted lm-grow">默认开启，关掉就是关闭埋点，之后不再发送。埋点是为了收集本地模型和硬件配置的兼容信息，方便我们跟踪和修复 bug。具体是：模型第一次启动后会测一次速，结果连同这台电脑的配置（芯片和显卡型号、内存和显存大小、Windows 上内存的代数、频率和条数、系统类型）匿名发到 bdmx.ai 并公开汇总，帮别人选模型；N 卡会带上测速时显卡的功耗和温度；模型没能启动时发送原因的类别。不发送对话内容、文件名、用户名和账号。</span>
         <div className="lm-full"><SharePreview /></div>
       </div>
-      {state.settings.showUncensored ? (
-        <div className="lm-row lm-wrap lm-top">
-          <span className="lm-label">下载源</span>
-          <textarea className="lm-grow lm-sources" rows={2} placeholder="https://你的镜像地址（一行一个，最多 3 个）" value={sources} onChange={e => setSources(e.target.value)} />
-          <Button small disabled={sources.trim() === savedSources} onClick={() => attempt(() => post('settings', { ownSources: sources.split('\n') }), '已保存，下次下载时生效').then(reload)}>保存</Button>
-          <span className="lm-small lm-muted lm-full">去拒答版选「海外直连」时从 Hugging Face 下载，国内可能很慢。如果你有自己的镜像或公司代理（和 Hugging Face 同样的地址格式），填在这里，下载时会先试它。每个文件下载后都会核对校验值，地址填错了也不会装上错误的文件。</span>
-        </div>
-      ) : null}
       <label className="lm-row lm-wrap">
         <span className="lm-label">端口</span>
         <input className="lm-port" value={port} onChange={e => setPort(e.target.value)} />

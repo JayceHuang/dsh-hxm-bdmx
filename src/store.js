@@ -14,8 +14,6 @@ export const DEFAULT_STATE = {
   makeDefault: true,
   /** List the community "uncensored" (abliterated) builds. Off by default. */
   showUncensored: false,
-  /** Hugging Face-style mirrors the user added for models that only exist on Hugging Face. */
-  ownSources: [],
   /** Random key llama-server requires, so web pages cannot use the local model. Created on first start. */
   apiKey: null,
   /** Model to bring back up when DSH starts; null when the user stopped it. */
@@ -38,10 +36,12 @@ export const DEFAULT_STATE = {
   shareBench: null,
   /** Random number that keeps one computer from being counted twice. Made with the first result sent; forgotten when sharing goes off. */
   installId: null,
-  /** Look for a newer plugin version on npm, at most once a day (only the version number is read). */
+  /** Look for a newer plugin version, at most once a day (update.js). In WorkBuddy: send the daily count (wb/daily.js). */
   checkUpdates: true,
   /** The last answer about the latest version ({ at, version, notes }). */
   updateCheck: null,
+  /** The last day the WorkBuddy plugin sent its count, or tried to ("2026-12-31", China time). */
+  countedDay: null,
   /** Random number sent with the update check, replaced every calendar month (pingMonth, "2026-12"). */
   pingId: null,
   pingMonth: null,
@@ -56,13 +56,32 @@ export class Store {
     this.queue = Promise.resolve()
   }
 
+  /**
+   * What the file holds, null when there is none. Any other failure (held by an antivirus scan, say) is tried again for
+   * a moment and then passed on: taken for "nothing saved", the next change would write over all the user has.
+   */
+  async text() {
+    for (let i = 0; ; i++) {
+      try {
+        return await readFile(this.file, 'utf8')
+      } catch (err) {
+        if (err.code === 'ENOENT') return null
+        if (i >= 10) throw new Error(`读不了插件的设置文件（${err.code}），可能被别的软件占着，过一会儿再试：${this.file}`)
+        await new Promise(r => setTimeout(r, 100))
+      }
+    }
+  }
+
   async read() {
     if (this.value) return this.value
-    try {
-      this.value = { ...DEFAULT_STATE, ...JSON.parse(await readFile(this.file, 'utf8')) }
-    } catch {
-      this.value = { ...DEFAULT_STATE }
+    const text = await this.text()
+    let saved = {}
+    if (text !== null) {
+      try { saved = JSON.parse(text) } catch { saved = null }
+      // Damaged: begun anew, but whether the user had switched the sending off is not known any more, so it is off.
+      if (!saved || typeof saved !== 'object' || Array.isArray(saved)) saved = { checkUpdates: false, shareBench: false }
     }
+    this.value ??= { ...DEFAULT_STATE, ...saved } // a change may have been saved while this was reading
     return this.value
   }
 

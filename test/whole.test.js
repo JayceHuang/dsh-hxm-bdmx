@@ -1,4 +1,5 @@
-// Uncensored builds are downloaded whole and started like any other model (2026-12-23). Plugins 0.1.9 to 0.1.12 made
+// Uncensored builds come whole from the author's Quark share, never from overseas (2026-12-30; quark.test.js has the
+// waiting). Up to 0.1.14 they also came from Hugging Face. Plugins 0.1.9 to 0.1.12 made
 // the large ones on the user's computer, by patching a copy of the official file.
 import assert from 'node:assert/strict'
 import { createHash, randomBytes } from 'node:crypto'
@@ -45,7 +46,6 @@ function fakeWeb(t, bodies) {
   }
   return asked
 }
-const at = (m, i, host) => modelSources(m.repo, m.files[i].path, m.revision, m.source).find(s => s.url.includes(host)).url
 
 async function library(t, catalog = [official, build]) {
   const dir = await mkdtemp(join(tmpdir(), 'lm-whole-'))
@@ -53,73 +53,49 @@ async function library(t, catalog = [official, build]) {
   return new Library({ blobs: join(dir, 'blobs'), models: join(dir, 'models') }, catalog)
 }
 
-test('every listed uncensored build is a plain whole download from Hugging Face', () => {
+test('every listed uncensored build has a Quark share and no address overseas', () => {
   const list = loadCatalog().filter(m => m.uncensored)
   assert.deepEqual(list.map(m => m.id), ['qwen4-35b-a3b-q4-heretic', 'qwen4-35b-a3b-q3-heretic', 'qwen3.8-27b-unc', 'qwen3.5-9b-unc', 'qwen3.5-4b-unc', 'qwen3.5-2b-unc'])
   for (const m of list) {
     assert.ok(validModel(m), m.id)
-    assert.equal(m.source, 'hf', m.id)
+    assert.ok(m.quark, m.id)
     for (const f of m.files) assert.deepEqual(Object.keys(f).filter(k => !['path', 'size', 'sha256', 'onDemand'].includes(k)), [], `${f.path}: nothing but the file itself`)
   }
-  // The embedding shard is the official one, byte for byte: ModelScope first, then what the build's own page offers,
-  // the user's source included. The other file comes from there only.
+  // The embedding shard is the official one, byte for byte: from ModelScope, at the official model's commit, or not at all.
   const lib = new Library({ blobs: '/nowhere', models: '/nowhere' })
-  const hosts = o => o.sources.map(s => `${new URL(s.url).host} ${/(unsloth|OS-Software)/.exec(s.url)[1]}`)
-  for (const m of list.filter(m => m.files.length === 2)) {
-    const [own, shared] = m.files.map(f => lib.origin(m, f, ['https://mine.example']))
-    assert.equal(own.split, true)
-    assert.deepEqual(hosts(own), ['mine.example OS-Software', 'hf-mirror.com OS-Software', 'huggingface.co OS-Software'])
-    assert.equal(shared.split, false)
-    assert.deepEqual(hosts(shared), ['modelscope.cn unsloth', ...hosts(own)])
-    assert.ok([...own.sources, ...shared.sources].every(s => s.url.includes(m.revision) || s.url.includes('modelscope.cn')), 'pinned to the revision the hashes came from')
+  for (const m of list) {
+    const [own, ...rest] = m.files
+    assert.deepEqual(lib.origin(m, own), { split: false, sources: [] }, own.path)
+    assert.equal(lib.shareBytes(m), own.size)
+    assert.equal(rest.length, m.id.startsWith('qwen4-35b') ? 1 : 0)
+    for (const f of rest) {
+      assert.deepEqual([f.size, lib.inShare(m, f)], [11520258240, false])
+      assert.deepEqual(lib.origin(m, f).sources.map(s => s.url.replace(/\/UD-.*/, '')), ['https://modelscope.cn/models/unsloth/Qwen4-35B-A3B-GGUF/resolve/983f6a16032a76181bc8897272d1eed118805564'])
+    }
   }
   // An official model is fetched as before.
   const official = loadCatalog().find(m => m.id === 'qwen4-35b-a3b-q4')
-  assert.deepEqual(lib.origin(official, official.files[0]), { split: false, sources: modelSources(official.repo, official.files[0].path, official.revision) })
+  assert.deepEqual(lib.origin(official, official.files[0]), { split: false, sources: modelSources(official.repo, official.files[0].path, official.revision, undefined, official.hfRevision) })
 })
 
-test('its own file comes whole from Hugging Face, the shared one from ModelScope, and nothing is made from the official file', async t => {
+test('without the Quark client nothing is fetched, and ModelScope failing sends nobody overseas', async t => {
   const lib = await library(t)
-  const asked = fakeWeb(t, { [at(build, 0, 'hf-mirror')]: buildA, [at(official, 1, 'modelscope')]: shared })
-  const job = { done: 0, total: 0, message: '' }
-  await lib.download(build, job, new AbortController().signal)
-  assert.ok(await lib.installed(build))
-  await lib.verify(build)
-  assert.ok((await readFile(lib.fileDest(build, build.files[0]))).equals(buildA))
-  assert.ok((await readFile(lib.fileDest(build, build.files[1]))).equals(shared))
-  assert.deepEqual([job.done, job.total], [buildA.length + shared.length, buildA.length + shared.length])
-  assert.ok(asked.length && asked.every(a => a.startsWith('hf-mirror.com/someone/Demo-Free/') || a.startsWith('modelscope.cn/models/unsloth/Demo/resolve/') && a.endsWith('00002-of-00002.gguf')), asked.join('\n'))
-  assert.deepEqual((await readdir(lib.paths.blobs)).sort(), [sha(buildA), sha(shared)].sort(), 'only the finished files are left')
-})
-
-test('the shared file is not fetched again when the official model is already here, and Hugging Face steps in for hf-mirror', async t => {
-  const lib = await library(t)
+  const asked = fakeWeb(t, {})
+  await assert.rejects(lib.download(build, { done: 0 }, new AbortController().signal), /只能从夸克网盘下载/)
+  assert.deepEqual(asked, [])
+  // What an older plugin fetched from overseas does not count: the Quark client begins anew.
   await mkdir(lib.paths.blobs, { recursive: true })
-  await writeFile(join(lib.paths.blobs, sha(shared)), shared)
-  assert.equal(lib.missingBytes(build), buildA.length)
-  assert.equal(await lib.remainingBytes(build), buildA.length)
-  assert.equal(await lib.roomBytes(build), buildA.length)
-  // hf-mirror is down: Hugging Face itself has the file.
-  const asked = fakeWeb(t, { [at(build, 0, 'huggingface.co')]: buildA })
+  await writeFile(join(lib.paths.blobs, `${sha(buildA)}.split`), buildA.subarray(0, 1000))
+  assert.equal(await lib.remainingBytes(build), buildA.length + shared.length)
+  // The shared file, with ModelScope down.
+  await assert.rejects(lib.download(build, { done: 0 }, new AbortController().signal, { folder: async () => ({ dir: '/nowhere', text: '' }) }), /下载失败/)
+  assert.ok(asked.length && asked.every(a => a.startsWith('modelscope.cn/models/unsloth/Demo/')), asked.join('\n'))
+  asked.length = 0
+  // With every file on this computer already there is nothing to fetch.
+  for (const x of [buildA, shared]) await writeFile(join(lib.paths.blobs, sha(x)), x)
   await lib.download(build, { done: 0 }, new AbortController().signal)
   assert.ok(await lib.installed(build))
-  assert.ok(asked.every(a => a.includes('someone/Demo-Free')), asked.join('\n'))
-})
-
-test('ModelScope without the shared file: the build has its own copy', async t => {
-  const lib = await library(t)
-  fakeWeb(t, { [at(build, 0, 'hf-mirror')]: buildA, [at(build, 1, 'hf-mirror')]: shared })
-  await lib.download(build, { done: 0 }, new AbortController().signal)
-  assert.ok(await lib.installed(build))
-})
-
-test('a build that shares nothing with a listed official model comes from Hugging Face only', async t => {
-  const lib = await library(t, [build])
-  assert.equal(lib.origin(build, build.files[1]).split, true)
-  const asked = fakeWeb(t, { [at(build, 0, 'hf-mirror')]: buildA, [at(build, 1, 'hf-mirror')]: shared })
-  await lib.download(build, { done: 0 }, new AbortController().signal)
-  assert.ok(await lib.installed(build))
-  assert.ok(asked.every(a => a.startsWith('hf-mirror.com/')))
+  assert.deepEqual(asked, [])
 })
 
 /** A desk on a scratch folder holding `entry` as an installed model. The files are sparse: right size, no disk used. */
@@ -156,7 +132,6 @@ test('a build that 0.1.12 made by patching stays installed: its files are the sa
   const row = (await desk.state()).models.find(x => x.id === m.id)
   assert.equal(row.installed, true)
   assert.equal(row.retired, false)
-  assert.equal(row.overseas, true, 'the page says where a fresh download would come from')
 })
 
 test('what an unfinished patch install left is cleared at start, and nothing else is', async t => {

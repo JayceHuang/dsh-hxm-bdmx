@@ -4,7 +4,8 @@ import { openSync } from 'node:fs'
 import { mkdir, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { runCapture } from '../src/paths.js'
-import { dataRoot, infoFile } from './daemon.js'
+import { compareVersions, CURRENT } from '../src/update.js'
+import { alive, dataRoot, infoFile } from './daemon.js'
 
 const sleep = ms => new Promise(r => setTimeout(r, ms))
 
@@ -19,6 +20,15 @@ async function ping(info) {
     const res = await fetch(`http://127.0.0.1:${info.port}/ping`, { headers: { 'x-token': info.token }, signal: AbortSignal.timeout(3000) })
     return res.ok && (await res.json()).pid === info.pid
   } catch { return false }
+}
+
+/**
+ * A daemon of an older plugin version is asked to end the way it ends by itself; the next one resumes what it was doing.
+ * Never a newer or equal one, so clients of two versions side by side do not take turns ending each other's.
+ */
+async function retire(info) {
+  const res = await fetch(`http://127.0.0.1:${info.port}/quit`, { method: 'POST', headers: { 'x-token': info.token }, signal: AbortSignal.timeout(3000) }).catch(() => null)
+  for (let i = 0; res?.ok && i < 60 && alive(info.pid); i++) await sleep(250)
 }
 
 /**
@@ -61,21 +71,33 @@ export class DaemonClient {
   async connect() {
     if (this.info && (await ping(this.info))) return this.info
     this.watchPid ||= await hostPid()
-    let info = await readInfo(this.root)
-    if (!(await ping(info))) {
-      await spawnDaemon(this.root, this.entry, this.watchPid)
-      // A daemon still shutting down holds the lock for a few seconds; the new one waits for it.
-      for (let i = 0; i < 120; i++) {
-        await sleep(250)
-        info = await readInfo(this.root)
-        if (await ping(info)) break
-      }
-      if (!(await ping(info))) throw new Error(`本地模型后台没能启动，日志在 ${join(this.root, 'logs', 'daemon.log')}`)
+    let info = await this.reach()
+    // More than once: a conversation from before the update may start an old one again in the moment there is none.
+    for (let i = 0; i < 3 && info.version && compareVersions(info.version, CURRENT) < 0; i++) {
+      await retire(info)
+      info = await this.reach()
     }
+    // Up to 0.1.13 a daemon does not say its version and cannot be asked to end. It ends with WorkBuddy; until then it
+    // is not used for anything, because it still downloads uncensored builds from overseas.
+    if (!info.version || compareVersions(info.version, CURRENT) < 0) throw new Error('插件已更新，请完全退出 WorkBuddy 再打开')
     this.info = info
     // This WorkBuddy keeps the daemon alive for as long as it runs.
     await this.raw('GET', `watch?pid=${this.watchPid}`).catch(() => {})
     return info
+  }
+
+  /** The daemon that answers, whatever its version; started when there is none. */
+  async reach() {
+    let info = await readInfo(this.root)
+    if (await ping(info)) return info
+    await spawnDaemon(this.root, this.entry, this.watchPid)
+    // A daemon still shutting down holds the lock for a few seconds; the new one waits for it.
+    for (let i = 0; i < 120; i++) {
+      await sleep(250)
+      info = await readInfo(this.root)
+      if (await ping(info)) return info
+    }
+    throw new Error(`本地模型后台没能启动，日志在 ${join(this.root, 'logs', 'daemon.log')}`)
   }
 
   async raw(method, path, body) {

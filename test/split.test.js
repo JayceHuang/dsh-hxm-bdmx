@@ -214,28 +214,6 @@ test('told there were too many requests, it waits that out instead of giving up'
   assert.deepEqual(said.slice(-2), ['mirror（多线程）', '核对文件'])
 })
 
-test('a source the user added that has another upload of the file is left out before anything is fetched', async t => {
-  const other = Buffer.alloc(file.length, 7)
-  let served = 0
-  const mirror = tag => new Promise((resolve) => {
-    const srv = createServer((req, res) => {
-      if (req.method === 'HEAD') { res.writeHead(302, { location: '/cdn', ...(tag ? { 'x-linked-etag': tag } : {}) }); return res.end() }
-      served++
-      const [, a, b] = /bytes=(\d+)-(\d+)/.exec(req.headers.range)
-      res.writeHead(206, { 'content-range': `bytes ${a}-${b}/${file.length}` }); res.end((tag?.includes(sha(file)) ? file : other).subarray(Number(a), Number(b) + 1))
-    })
-    srv.listen(0, '127.0.0.1', () => { t.after(() => { srv.closeAllConnections(); srv.close() }); resolve(`http://127.0.0.1:${srv.address().port}/f`) })
-  })
-  const good = await serve(t, file)
-  const run = async (own) => { const o = await opts(t, good.url); return ensureSplitBlob({ ...o, sources: [{ name: '你的下载源', url: own, own: true }, ...o.sources] }) }
-  assert.deepEqual(await readFile(await run(await mirror(`"${sha(other)}"`))), file)
-  assert.equal(served, 0, 'the wrong one is never read')
-  assert.deepEqual(await readFile(await run(await mirror(`"${sha(file)}"`))), file)
-  assert.equal(served, 3, 'the right one is')
-  // One that does not say what it has can only be judged by the result, and the user is told where to look.
-  await assert.rejects(run(await mirror('')), /没有通过核对.*自己填的下载源/)
-})
-
 test('an answer that is not the piece we asked for is never written', async t => {
   const say = range => (n, start, res, slice) => { res.writeHead(206, range(start, slice)); res.end(Buffer.alloc(slice.length, 7)); return true }
   const wrong = {

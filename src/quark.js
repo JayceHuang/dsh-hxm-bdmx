@@ -1,5 +1,5 @@
-// The Quark Drive (夸克网盘) way to get an uncensored build. The author keeps these files in Quark shares, for users in
-// China whose line to hf-mirror is slow and who pay for Quark. The user downloads with Quark's own client: the page
+// Quark Drive (夸克网盘), the only way to get an uncensored build (2026-12-30). The author keeps these files in Quark
+// shares, except one that ModelScope has too (see origin in library.js). The user downloads with Quark's own client: the page
 // opens the share, this waits for the file in the folder the client saves to, and the plugin takes it from there.
 // The plugin cannot fetch it by itself. Quark's official tool for AI apps turns down files above 50 MB, for a paying
 // account too (errno 23018, "download file size limit[52428800]", 2026-12-23), and the other ways there are pretend to
@@ -22,7 +22,7 @@ const UNDER_WAY = /\.(qkdownloading|downloading|crdownload)$/
 export const isShare = v => typeof v === 'string' && /^https:\/\/pan\.quark\.cn\/s\/[0-9a-zA-Z]{6,40}(\?pwd=[0-9a-zA-Z]{4})?$/.test(v)
 
 /** What fetching this much from a share asks of the user, said before they begin. */
-export const shareNeeds = bytes => `要先装好夸克网盘的客户端，网页和客户端登录同一个账号。文件会先存进你自己的网盘，要有 ${(bytes / GiB).toFixed(1)}G 的空位：没有会员的网盘一共 10G，${bytes > FREE_DRIVE ? '放不下这个模型。' : '放得下，但下载会被夸克限速。'}`
+export const shareNeeds = (bytes, rest = 0) => `${rest ? `去夸克下的是主文件，另一个 ${(rest / GiB).toFixed(1)}G 的共用文件由插件自动从魔搭补。` : ''}要先装好夸克网盘的客户端，网页和客户端登录同一个账号。文件会先存进你自己的网盘，要有 ${(bytes / GiB).toFixed(1)}G 的空位：没有会员的网盘一共 10G，${bytes > FREE_DRIVE ? '放不下这个模型。' : '放得下，但下载会被夸克限速。'}`
 
 let asked
 /** The system's Downloads folder. Windows is asked for it: many people have moved theirs off the C: disk. */

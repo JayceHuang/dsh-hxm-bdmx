@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "notes": "residentBytes is what must sit in (GPU) memory. Files that llama.cpp only reads on demand (Qwen4 per_layer_token_embd shard) count toward disk, not memory. kvBytesPerToken is f16 KV cache per token of context; fixedStateBytes is recurrent state that does not grow with context. revision pins the ModelScope commit the hashes were taken from; altSha256 lists older uploads we accept when importing local files (the 2026-12-04 Qwen4 Q4 upload is the one we benchmarked). source 'hf' means the files are not on ModelScope: download from hf-mirror, then Hugging Face, both pinned to revision. uncensored models are community abliterated builds, hidden unless the user turns them on. grade is a plain-language label for the quantization level, shown next to the name. families names each model family (name, maker, a one-line description) and its vendor, which picks the logo; a model's family is its `family` field. chatOnly marks a model measured to be unreliable at DSH's own work (writing files, multi-step tasks): it is listed, but recommended only when no other model can run on the computer. thinks: the model always thinks before it answers, whatever the setting says, because without it it was measured to lose the user's files. minP: what its maker advises instead of the engine's 0.05.",
+  "notes": "residentBytes is what must sit in (GPU) memory. Files that llama.cpp only reads on demand (Qwen4 per_layer_token_embd shard) count toward disk, not memory. kvBytesPerToken is f16 KV cache per token of context; fixedStateBytes is recurrent state that does not grow with context. revision pins the ModelScope commit the hashes were taken from; hfRevision pins the Hugging Face commit with the same files, for the fallback downloads; altSha256 lists older uploads we accept when importing local files (the 2026-12-04 Qwen4 Q4 upload is the one we benchmarked). source 'hf' means the files are on Hugging Face, not on ModelScope, at revision. uncensored models are community abliterated builds, hidden unless the user turns them on; their files come from their Quark share (quark), except one that an official model in this list has too, which comes from ModelScope; never from Hugging Face. grade is a plain-language label for the quantization level, shown next to the name. families names each model family (name, maker, a one-line description) and its vendor, which picks the logo; a model's family is its `family` field. chatOnly marks a model measured to be unreliable at DSH's own work (writing files, multi-step tasks): it is listed, but recommended only when no other model can run on the computer. thinks: the model always thinks before it answers, whatever the setting says, because without it it was measured to lose the user's files. minP: what its maker advises instead of the engine's 0.05.",
   "families": {
     "qwen4": {
       "name": "千问 4",
@@ -40,6 +40,7 @@
       "tested": true,
       "repo": "unsloth/Qwen4-35B-A3B-GGUF",
       "revision": "983f6a16032a76181bc8897272d1eed118805564",
+      "hfRevision": "3260a77d6f04ad2a5b227b1915b6a1d148140fad",
       "files": [
         {
           "path": "UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf",
@@ -74,6 +75,7 @@
       "tested": false,
       "repo": "unsloth/Qwen4-35B-A3B-GGUF",
       "revision": "983f6a16032a76181bc8897272d1eed118805564",
+      "hfRevision": "3260a77d6f04ad2a5b227b1915b6a1d148140fad",
       "files": [
         {
           "path": "UD-Q3_K_XL/Qwen4-35B-A3B-UD-Q3_K_XL-00001-of-00002.gguf",
@@ -105,6 +107,7 @@
       "tested": false,
       "repo": "unsloth/Qwen4-35B-A3B-GGUF",
       "revision": "983f6a16032a76181bc8897272d1eed118805564",
+      "hfRevision": "3260a77d6f04ad2a5b227b1915b6a1d148140fad",
       "files": [
         {
           "path": "UD-IQ2_M/Qwen4-35B-A3B-UD-IQ2_M-00001-of-00002.gguf",
@@ -134,6 +137,7 @@
       "tested": false,
       "repo": "unsloth/Qwen3.8-27B-GGUF",
       "revision": "7cf492743b0ebab9b58f0a5dc04c7b810bf34d28",
+      "hfRevision": "4af51b3542f775b0a8e4b310bfb3f17e01c306c9",
       "files": [
         {
           "path": "Qwen3.8-27B-UD-IQ4_XS.gguf",
@@ -158,6 +162,7 @@
       "tested": true,
       "repo": "OpenBMB/MiniCPM5-15B-A2.5B-GGUF",
       "revision": "cb5fd34b5803bb77d23c77276f55d04418d439e9",
+      "hfRevision": "b88a7997e986940c7c55bb6f584ff73d2322ae66",
       "files": [
         {
           "path": "MiniCPM5-15B-A2.5B-Q4_K_M.gguf",
@@ -183,6 +188,7 @@
       "tested": true,
       "repo": "unsloth/Qwen3.5-9B-GGUF",
       "revision": "ae90f0d1c1be2b9250b0ef68265615f6fe3c777b",
+      "hfRevision": "3885219b6810b007914f3a7950a8d1b469d598a5",
       "files": [
         {
           "path": "Qwen3.5-9B-Q4_K_M.gguf",
@@ -206,6 +212,7 @@
       "tested": true,
       "repo": "unsloth/Qwen3.5-4B-GGUF",
       "revision": "167b4afc359863325cb4164418c715421b4e9118",
+      "hfRevision": "e87f176479d0855a907a41277aca2f8ee7a09523",
       "files": [
         {
           "path": "Qwen3.5-4B-Q4_K_M.gguf",
@@ -229,6 +236,7 @@
       "tested": true,
       "repo": "OpenBMB/MiniCPM5-2B-GGUF",
       "revision": "7b592407d80c86fd561a9a02411a504b6bd96b88",
+      "hfRevision": "8ad02b786ab81e33d465e1c80562640c55ab2877",
       "files": [
         {
           "path": "MiniCPM5-2B-Q4_K_M.gguf",
@@ -255,6 +263,7 @@
       "tested": true,
       "repo": "unsloth/Qwen3.5-2B-GGUF",
       "revision": "90057e31161eb95cc0bc1413c4f53b44de9b49c8",
+      "hfRevision": "f6d5376be1edb4d416d56da11e5397a961aca8ae",
       "files": [
         {
           "path": "Qwen3.5-2B-Q4_K_M.gguf",

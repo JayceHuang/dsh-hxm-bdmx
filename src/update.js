@@ -10,6 +10,8 @@ import { detectHardware } from './hardware.js'
 const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
 export const CURRENT = pkg.version
 export const VERSION_URL = 'https://bdmx.ai/api/local-model/version'
+/** Which of the two plugins is asking (dsh or workbuddy). For bdmx.ai only: npm and its mirror never get it. */
+export const channelHeader = channel => ({ 'x-bdmx-channel': channel })
 /** The China mirror first: npmjs.org is slow or blocked for many users. */
 export const REGISTRIES = ['https://registry.npmmirror.com/', 'https://registry.npmjs.org/']
 const DAY_MS = 24 * 60 * 60_000
@@ -32,14 +34,14 @@ const notesOf = doc => (typeof doc?.updateNotes === 'string' ? doc.updateNotes.s
  * bdmx.ai as query parameters; the npm registries get only the package name.
  */
 export async function fetchLatest(name, { ping = null, versionUrl = VERSION_URL, registries = REGISTRIES, fetchImpl = fetch } = {}) {
-  const get = async (url) => {
-    const res = await fetchImpl(url, { signal: AbortSignal.timeout(TIMEOUT_MS), headers: { accept: 'application/json' }, redirect: 'error' })
+  const get = async (url, headers = {}) => {
+    const res = await fetchImpl(url, { signal: AbortSignal.timeout(TIMEOUT_MS), headers: { accept: 'application/json', ...headers }, redirect: 'error' })
     return res.ok ? res.json() : null
   }
   let siteAnswered = false
   if (ping && versionUrl) {
     try {
-      const doc = await get(`${versionUrl}?${new URLSearchParams(ping)}`)
+      const doc = await get(`${versionUrl}?${new URLSearchParams(ping)}`, channelHeader('dsh'))
       siteAnswered = doc?.ok === true
       if (doc?.ok === true && typeof doc.latest === 'string') return { version: doc.latest, notes: notesOf(doc) }
       // No version from bdmx.ai (its cache may be an hour old): npm is still asked, and an answer of "nothing published"
@@ -63,6 +65,12 @@ export async function monthlyId(desk, now) {
   return s.pingId
 }
 
+/** What bdmx.ai is told about this computer, and nothing else. */
+export async function pingFields(desk, now) {
+  const hw = await detectHardware().catch(() => null)
+  return { id: await monthlyId(desk, now), v: CURRENT, os: process.platform, arch: process.arch, backend: hw?.backend || '' }
+}
+
 /**
  * What the page shows: the current version and, when a newer one exists, that version and its notes.
  * Asks the registry at most once a day (once an hour after a failure) unless `force` (the "检查更新" button); a failed check stays quiet.
@@ -77,14 +85,18 @@ export function checkUpdate(desk, opts = {}) {
 
 async function checkOnce(desk, { force = false, now = Date.now(), fetchLatestImpl = fetchLatest } = {}) {
   const s = await desk.store.read()
-  const answer = c => ({ current: CURRENT, enabled: s.checkUpdates !== false, checkedAt: c?.answered ? c.at : null, latest: c && compareVersions(c.version, CURRENT) > 0 ? c.version : null, notes: c?.notes || '' })
-  if (!force && s.checkUpdates === false) return answer(null)
+  let enabled = s.checkUpdates !== false
+  const answer = c => ({ current: CURRENT, enabled, checkedAt: c?.answered ? c.at : null, latest: c && compareVersions(c.version, CURRENT) > 0 ? c.version : null, notes: c?.notes || '' })
+  if (!force && !enabled) return answer(null)
   const cached = s.updateCheck
   // A failed check is remembered too (without a version), so an offline computer is not asked again on every open.
   if (!force && cached && now - cached.at < (cached.answered ? DAY_MS : HOUR_MS)) return answer(cached)
-  const hw = await detectHardware().catch(() => null)
   // Switched off in Settings: the buttons still work, but ask npm only and send nothing about this computer.
-  const ping = s.checkUpdates === false ? null : { id: await monthlyId(desk, now), v: CURRENT, os: process.platform, arch: process.arch, backend: hw?.backend || '' }
+  let ping = enabled ? await pingFields(desk, now) : null
+  // Reading the hardware can take seconds on Windows: the switch may have gone off meanwhile.
+  enabled = (await desk.store.read()).checkUpdates !== false
+  if (!force && !enabled) return answer(null)
+  if (!enabled) ping = null
   const found = await fetchLatestImpl(pkg.name, { ping })
   if (!found) {
     await desk.store.update({ updateCheck: { ...cached, at: now, version: cached?.version || null, answered: false } })

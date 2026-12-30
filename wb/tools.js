@@ -12,12 +12,14 @@ function shortText(name, s) {
 const pct = j => (j.total > 0 ? `${Math.floor((j.done / j.total) * 100)}%` : '')
 
 /** Text for jobs still running, and the latest finished one of each model. */
-function jobLines(jobs) {
+function jobLines(jobs, models) {
   const lines = []
   for (const j of jobs.filter(x => x.status === 'running')) {
     const speed = j.speed > 0 ? `，每秒 ${(j.speed / 1024 ** 2).toFixed(1)}MB` : ''
     const left = j.speed > 0 && j.total > j.done ? `，约 ${Math.ceil((j.total - j.done) / j.speed / 60)} 分钟` : ''
     lines.push(`- 进行中：${j.label}，${j.message}${pct(j) ? ` ${pct(j)}` : ''}${speed}${left}${j.autoStart ? '（完成后自动启动）' : ''}`)
+    const share = j.via === 'quark' && !j.arrived && models.find(m => m.id === j.target)?.quark
+    if (share) lines.push(`  夸克网页：${share}`)
   }
   const seen = new Set()
   for (const j of jobs.filter(x => x.status !== 'running')) {
@@ -46,7 +48,7 @@ export function overviewText(st, link) {
   const out = [`电脑：${card}${st.freeBytes ? `，硬盘剩余 ${gb(st.freeBytes)}` : ''}`]
   if (!st.support.ok) out.push(`不支持：${st.support.reason}`)
   out.push(`本地模型：${serverLine(st.server, st.models, link)}`)
-  const jobs = jobLines(st.jobs)
+  const jobs = jobLines(st.jobs, st.models)
   if (jobs.length) out.push('任务：', ...jobs)
   const rec = st.models.find(m => m.id === st.recommended)
   out.push(rec ? `推荐：${rec.name}（id: ${rec.id}，${rec.fit.label}）` : '推荐：这台电脑没有能跑的模型')
@@ -70,14 +72,13 @@ export const TOOLS = [
   },
   {
     name: 'local_model_setup',
-    description: '一步装好并启动一个本地模型：已下载就直接启动；电脑里已有（LM Studio、Ollama 等下载过）就导入；否则从网上下载（官方版走魔搭；去拒答版走海外的 Hugging Face，国内可能很慢，下不动的话有夸克网盘会员的用户可以改走夸克），下载完自动启动，启动后自动加到 WorkBuddy 的模型列表。下载在后台进行，关掉这个对话也不会中断，用 local_model_progress 查进度。不填 model_id 就用推荐的模型。',
+    description: '一步装好并启动一个本地模型：已下载就直接启动；电脑里已有（LM Studio、Ollama 等下载过）就导入；否则从网上下载（官方版走魔搭；去拒答版只能由用户自己从夸克网盘下，会返回一个链接和要做的两步，原样告诉用户，下完自动装好），下载完自动启动，启动后自动加到 WorkBuddy 的模型列表。下载在后台进行，关掉这个对话也不会中断，用 local_model_progress 查进度。不填 model_id 就用推荐的模型。',
     inputSchema: {
       type: 'object',
       properties: {
         model_id: { type: 'string', description: 'local_model_overview 里列出的 id；不填就用推荐的' },
         folder: { type: 'string', description: '可选：用户自己下载的模型文件所在的文件夹，填了就从这里导入，不下载' },
         force: { type: 'boolean', description: '上次返回内存不够的提醒、用户看过后仍坚持启动时才填 true' },
-        from_quark: { type: 'boolean', description: '去拒答版改从夸克网盘下载。先从海外下，下不动、用户又说自己有夸克网盘会员时才填 true。会返回一个链接和要做的两步，原样告诉用户，下完自动装好' },
       },
     },
   },
@@ -103,7 +104,7 @@ export const TOOLS = [
   },
   {
     name: 'local_model_settings',
-    description: '改本地模型的设置。show_uncensored：是否列出社区做的去拒答版（可能生成不当内容，用户明确要求才打开）；idle_minutes：多少分钟没用就让出内存（0 表示不让，可选 0、10、15、30、60、120）；thinking：是否开深度思考（更慢；面壁模型一直开着，不受它影响）；share_bench：是否匿名分享测速结果，默认关。改 thinking 或 idle_minutes 后要重新启动模型才生效。',
+    description: '改本地模型的设置。show_uncensored：是否列出社区做的去拒答版（可能生成不当内容，用户明确要求才打开）；idle_minutes：多少分钟没用就让出内存（0 表示不让，可选 0、10、15、30、60、120）；thinking：是否开深度思考（更慢；面壁模型一直开着，不受它影响）；share_bench：是否匿名分享测速结果，默认关；daily_count：每天最多一次的匿名使用统计，默认开，用户不想发就关掉，关掉后不再发送。改 thinking 或 idle_minutes 后要重新启动模型才生效。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -112,11 +113,14 @@ export const TOOLS = [
         thinking: { type: 'boolean' },
         quark_dir: { type: 'string', description: '夸克客户端把文件下到哪个文件夹（从夸克下载时插件在这里等文件）' },
         share_bench: { type: 'boolean', description: '是否把这台电脑的配置和模型测速结果匿名分享给 bdmx.ai（帮别人判断什么电脑能跑什么），默认关，用户明确同意才打开' },
+        daily_count: { type: 'boolean', description: '是否每天最多一次向 bdmx.ai 报一个匿名计数（插件版本、系统类型和芯片架构、显卡后端、每月更换的随机编号、来自 WorkBuddy 版的标记），用来统计有多少人在用；不含对话、文件和账号。默认开，用户要求关就填 false' },
       },
     },
   },
 ]
 
+/** Small models write a yes or no as text. Anything else goes on as it is, and the daemon refuses it. */
+const flag = v => (v === 'true' ? true : v === 'false' ? false : v)
 const sleep = ms => new Promise(r => setTimeout(r, ms))
 /** What changes worth waking for: a job's status or step, the server becoming ready. Not byte counts. */
 const signature = st => JSON.stringify([st.server.running, st.server.ready, st.server.modelId, st.jobs.map(j => [j.id, j.status, j.message])])
@@ -135,7 +139,6 @@ export async function callTool(daemon, name, args = {}) {
       const m = st.models.find(x => x.id === id)
       if (!m) return id ? `没有 id 为 ${id} 的模型（去拒答版要先打开 show_uncensored）。先调用 local_model_overview 看可选的 id。` : '这台电脑没有能跑的模型。'
       if (!m.fit.context) return `${m.name} 用不了：${m.fit.reason}`
-      const quark = args.from_quark === true && Boolean(m.quark)
       const warn = m.fit.level === 'no' ? `注意：${m.name} 在这台电脑上跑不动（${m.fit.reason}），仍按用户要求继续。\n` : ''
       let job
       if (args.folder) job = (await daemon.post('model/import', { id, dir: args.folder, autoStart: true })).job
@@ -147,14 +150,13 @@ export async function callTool(daemon, name, args = {}) {
         if (job.target !== id) return `现在正在启动另一个模型（${st.models.find(x => x.id === job.target)?.name || job.target}），等它好了再换成 ${m.name}。`
       }
       else if (m.found) job = (await daemon.post('model/import', { id, autoStart: true })).job
-      else job = (await daemon.post('model/download', { id, autoStart: true, via: quark ? 'quark' : 'direct' })).job
-      if (job.kind === 'download') {
-        // A download of this model that is already running comes back as it is, whichever way it goes.
-        if (quark && job.via !== 'quark') return `${m.name} 已经在从海外下载了。要改从夸克网盘下，先用 local_model_cancel 取消，再重新调用。`
-        if (!quark && job.via === 'quark') return `${m.name} 正在等用户从夸克网盘下好，没有从海外下载。要改成从海外直接下，先用 local_model_cancel 取消，再重新调用。当前：${job.message}`
-        if (quark) return `${warn}请用户照着做：\n1. 打开 ${m.quark} ，登录夸克，点「下载」按钮。\n2. 夸克问存到哪里时，选${st.quarkFolder.text}。存到了别处的话，用 local_model_settings 的 quark_dir 改过来。\n${m.quarkNeeds}\n下完会自动核对、启动并加到 WorkBuddy 的模型列表。`
+      else if (m.uncensored && !m.quark) return `${m.name} 的夸克分享暂时用不了，现在没法下载，请过几天再试。用户手里已有文件的话，可以用 folder 导入。`
+      else job = (await daemon.post('model/download', { id, autoStart: true, via: m.uncensored ? 'quark' : '' })).job
+      if (args.folder && job.kind === 'download') return `${m.name} 正在下载或安装，这次没有从文件夹导入。当前：${job.message}。用 local_model_progress 查进度。`
+      if (job.kind === 'download' && job.via === 'quark') {
+        return `${warn}请用户照着做：\n1. 打开 ${m.quark} ，登录夸克，点「下载」按钮。\n2. 夸克问存到哪里时，选${st.quarkFolder.text}。存到了别处的话，用 local_model_settings 的 quark_dir 改过来。\n${m.quarkNeeds}\n下完会自动核对、启动并加到 WorkBuddy 的模型列表。`
       }
-      const what = args.folder ? `从 ${args.folder} 导入` : m.installed ? '启动' : m.found ? `从${m.found.label}导入（不用重新下载）` : m.overseas ? `从海外的 Hugging Face 下载（${gb(m.missingBytes)}，国内可能很慢）` : `从魔搭下载（${gb(m.missingBytes)}）`
+      const what = args.folder ? `从 ${args.folder} 导入` : m.installed ? '启动' : m.found ? `从${m.found.label}导入（不用重新下载）` : `从魔搭下载（${gb(m.missingBytes)}）`
       return `${warn}已开始：${m.name}，${what}，完成后自动启动并加到 WorkBuddy 的模型列表。任务在后台运行，关掉这个对话也不会中断。当前：${job.message}。用 local_model_progress 查进度。`
     }
     case 'local_model_progress': {
@@ -168,7 +170,7 @@ export async function callTool(daemon, name, args = {}) {
         if (signature(st) !== first) break
       }
       const l = await link()
-      const lines = [`本地模型：${serverLine(st.server, st.models, l)}`, ...jobLines(st.jobs)]
+      const lines = [`本地模型：${serverLine(st.server, st.models, l)}`, ...jobLines(st.jobs, st.models)]
       if (st.server.running && st.server.ready && l?.registered) lines.push(`可以用了：在 WorkBuddy 输入框右下角的模型选择里，「自定义模型」分组选「${l.name}」。之后的对话就在这台电脑上运行，断网也能用、不花积分。`)
       return lines.join('\n')
     }
@@ -189,10 +191,11 @@ export async function callTool(daemon, name, args = {}) {
       return `已删除 ${args.model_id}`
     case 'local_model_settings': {
       const patch = {}
-      if (args.show_uncensored !== undefined) patch.showUncensored = Boolean(args.show_uncensored)
+      if (args.show_uncensored !== undefined) patch.showUncensored = flag(args.show_uncensored)
       if (args.idle_minutes !== undefined) patch.idleMinutes = Number(args.idle_minutes)
-      if (args.thinking !== undefined) patch.thinking = Boolean(args.thinking)
-      if (args.share_bench !== undefined) patch.shareBench = Boolean(args.share_bench)
+      if (args.thinking !== undefined) patch.thinking = flag(args.thinking)
+      if (args.share_bench !== undefined) patch.shareBench = flag(args.share_bench)
+      if (args.daily_count !== undefined) patch.checkUpdates = flag(args.daily_count)
       if (args.quark_dir !== undefined) patch.quarkDir = String(args.quark_dir)
       await daemon.post('settings', patch)
       return `已保存：${JSON.stringify(patch)}`
