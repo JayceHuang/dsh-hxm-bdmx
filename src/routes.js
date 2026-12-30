@@ -4,7 +4,8 @@ import { mkdir, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { ARTIFACT_CSP } from './exam-art.js'
 import { artifactHtml, recordVerdict, reportPayload, startExam, uploadReport } from './exam.js'
-import { json, readBody } from './http.js'
+import { httpError, json, readBody } from './http.js'
+import { fromHere, pickFile } from './pick.js'
 import { sendSuggestion } from './suggest.js'
 import { wake } from './sleep.js'
 import { applyUpdate, checkUpdate } from './update.js'
@@ -52,6 +53,10 @@ export async function route(desk, req, res, path, query) {
     case 'runtime/install': return json(res, 200, { job: desk.installRuntime() })
     case 'model/download': return json(res, 200, { job: await desk.downloadModel(body.id, { autoStart: body.autoStart === true, via: body.via }) })
     case 'model/import': return json(res, 200, { job: await desk.importModel(body.id, body.dir, { autoStart: body.autoStart === true }) })
+    case 'model/pick': {
+      if (!fromHere(req)) throw httpError(403, '选择窗口只能在装了插件的这台电脑上打开。请在那台电脑上点，或者改用「手动填文件夹」')
+      return json(res, 200, { job: pickFile(desk, body.id, { autoStart: body.autoStart === true }) })
+    }
     case 'model/delete': await desk.deleteModel(body.id); return json(res, 200, { ok: true })
     case 'model/start': {
       // Asked before starting, unless the user already answered "start anyway" (force).

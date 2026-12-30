@@ -225,15 +225,15 @@ export class Desk {
    * The download is remembered until it finishes or the user cancels it, so a DSH that was closed (or crashed)
    * half way picks it up again on the next start.
    * via 'quark': the user fetches the file with the Quark client and this waits for it (quark.js). The only way for an
-   * uncensored build.
+   * uncensored build. picked: the user had the file already (pick.js), so this is no download to count.
    */
-  async downloadModel(id, { autoStart = false, via = '' } = {}) {
+  async downloadModel(id, { autoStart = false, via = '', picked = false } = {}) {
     const m = this.lib.model(id)
     this.assertSupported(m)
     this.assertListed(m)
     if (via !== 'quark') via = ''
     if (m.uncensored && !via) throw quarkOnly(m)
-    return this.jobs.start({ key: `model:${id}`, kind: 'download', label: `下载 ${m.name}`, target: id, autoStart, via }, async (job, signal) => {
+    return this.jobs.start({ key: `model:${id}`, kind: 'download', label: `${picked ? '导入' : '下载'} ${m.name}`, target: id, autoStart, via }, async (job, signal) => {
       await this.setPending(id, autoStart, via)
       try {
         // Inside the job, so a refusal stays on the page with a retry button (and a resumed download can show it too).
@@ -241,8 +241,9 @@ export class Desk {
         assertRoom(await this.freeBytes(), await this.lib.roomBytes(m, await this.clientLinks(settings, via)), '下载')
         await this.prepareEngine(job, signal)
         await this.lib.download(m, job, signal, { folder: via ? async () => clientFolder((await this.store.read()).quarkDir) : null })
+        this.closePick(id)
         this.staleCatalog() // if the list dropped this model meanwhile, the next read keeps it as an installed one
-        noteEvent(this, 'download', m.id)
+        if (!picked) noteEvent(this, 'download', m.id)
       } catch (err) {
         // Cancelled by the user: forget it. Stopped because DSH is closing, or failed: keep it for the next start.
         if (job.userCancelled) await this.clearPending(id)
@@ -283,14 +284,17 @@ export class Desk {
   /**
    * Import from a folder the user typed, or (no folder) from the files found in another app on this computer. It takes
    * over from a download that is waiting for the Quark client, once every file it needs is known to be there.
+   * ready: set by pick.js, for files it has checked and put in the store.
    */
-  async importModel(id, dir, { autoStart = false } = {}) {
+  async importModel(id, dir, { autoStart = false, ready } = {}) {
     const m = this.lib.model(id)
     this.assertSupported(m)
     this.assertListed(m)
     let locate
     let found = null
-    if (typeof dir === 'string' && dir.trim()) {
+    if (ready) {
+      locate = async () => null
+    } else if (typeof dir === 'string' && dir.trim()) {
       locate = name => findIn(dir.trim(), name)
     } else {
       found = locateModel(m, await this.existing(true))
@@ -313,11 +317,12 @@ export class Desk {
       try {
         if (found) assertRoom(await this.freeBytes(), await importBytes(this.paths.root, m, found), '复制')
         await this.prepareEngine(job, signal)
-        await this.lib.import(m, locate, job, signal)
+        await this.lib.import(m, locate, job, signal, ready)
       } catch (err) {
         if (over && job.userCancelled) await this.clearPending(id) // both given up
         throw err
       }
+      this.closePick(id)
       this.staleCatalog()
       await this.clearPending(id)
       if (autoStart) this.startAfterCurrent(id).catch(() => {})
@@ -325,10 +330,16 @@ export class Desk {
     })
   }
 
+  /** The model is installed: a window still open for picking its file (pick.js) has nothing left to ask. */
+  closePick(id) {
+    const pick = this.jobs.active('pick')
+    if (pick?.target === id && pick.waiting) this.jobs.cancel(pick.id)
+  }
+
   async deleteModel(id) {
     const m = this.lib.model(id)
     // One that waits for the Quark client, for hours perhaps, writes nothing meanwhile; what it needs stays (pending).
-    const writing = () => this.jobs.list().some(j => isRunningJob(j) && !j.waiting && (j.kind === 'download' || j.kind === 'import'))
+    const writing = () => this.jobs.list().some(j => isRunningJob(j) && !j.waiting && ['download', 'import', 'pick'].includes(j.kind))
     if (this.jobs.list().some(j => isRunningJob(j) && j.target === id)) throw busyError('这个模型正在下载或启动，先取消或等它完成再删除')
     if (writing()) throw busyError('有模型正在下载或导入，它们可能共用文件，等完成后再删除')
     if (this.server.status().modelId === id) await this.stopModel()

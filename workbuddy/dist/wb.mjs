@@ -3,10 +3,10 @@ import { createInterface } from "node:readline";
 import { fileURLToPath as fileURLToPath2 } from "node:url";
 
 // wb/client.js
-import { spawn as spawn4 } from "node:child_process";
+import { spawn as spawn5 } from "node:child_process";
 import { openSync } from "node:fs";
 import { mkdir as mkdir10, readFile as readFile9 } from "node:fs/promises";
-import { join as join15 } from "node:path";
+import { join as join16 } from "node:path";
 
 // src/paths.js
 import { spawn } from "node:child_process";
@@ -293,11 +293,11 @@ async function pingFields(desk, now) {
 }
 function checkUpdate(desk, opts = {}) {
   if (desk.updateChecking && !opts.force) return desk.updateChecking;
-  const run = checkOnce(desk, opts).finally(() => {
-    if (desk.updateChecking === run) desk.updateChecking = null;
+  const run2 = checkOnce(desk, opts).finally(() => {
+    if (desk.updateChecking === run2) desk.updateChecking = null;
   });
-  if (!opts.force) desk.updateChecking = run;
-  return run;
+  if (!opts.force) desk.updateChecking = run2;
+  return run2;
 }
 async function checkOnce(desk, { force = false, now = Date.now(), fetchLatestImpl = fetchLatest } = {}) {
   const s = await desk.store.read();
@@ -343,10 +343,10 @@ async function runUpdate(desk, { check = checkUpdate } = {}) {
 
 // wb/daemon.js
 import { randomBytes as randomBytes2 } from "node:crypto";
-import { mkdir as mkdir9, open as open2, readFile as readFile8, rename as rename3, rm as rm7, stat as stat8, writeFile as writeFile7 } from "node:fs/promises";
+import { mkdir as mkdir9, open as open2, readFile as readFile8, rename as rename3, rm as rm7, stat as stat9, writeFile as writeFile7 } from "node:fs/promises";
 import { createServer as createServer2 } from "node:http";
-import { homedir as homedir5 } from "node:os";
-import { join as join14 } from "node:path";
+import { homedir as homedir6 } from "node:os";
+import { join as join15 } from "node:path";
 
 // src/desk.js
 import { randomBytes } from "node:crypto";
@@ -717,9 +717,9 @@ function ramShortage(fit, hw, availBytes) {
   return { kind: "ram", usedBytes: Math.round(Math.max(0, total - availBytes)), freeBytes: Math.round(availBytes), plannedBytes: Math.round(planned), shortBytes: Math.round(short) };
 }
 var COMMIT_PS = 'Get-CimInstance Win32_PerfRawData_PerfOS_Memory | ForEach-Object { "$($_.CommitLimit)|$($_.CommittedBytes)" }';
-async function commitFreeBytes({ platform: platform2 = process.platform, run = runCapture } = {}) {
+async function commitFreeBytes({ platform: platform2 = process.platform, run: run2 = runCapture } = {}) {
   if (platform2 !== "win32") return null;
-  const r = await run("powershell", ["-NoProfile", "-Command", COMMIT_PS], { timeout: 15e3 });
+  const r = await run2("powershell", ["-NoProfile", "-Command", COMMIT_PS], { timeout: 15e3 });
   const m = /^(\d+)\|(\d+)\s*$/m.exec(r.code === 0 ? r.stdout : "");
   return m && Number(m[1]) > 0 ? Math.max(0, Number(m[1]) - Number(m[2])) : null;
 }
@@ -766,7 +766,7 @@ var Jobs = class {
    * @param {{key:string, kind:string, label:string, target?:string, autoStart?:boolean, via?:string}} meta
    * @param {(job:any, signal:AbortSignal) => Promise<string|void>} run resolves with an optional final message
    */
-  start(meta, run) {
+  start(meta, run2) {
     const existing2 = this.active(meta.key);
     if (existing2) return existing2;
     const job = {
@@ -795,7 +795,7 @@ var Jobs = class {
     const controller = new AbortController();
     this.jobs.set(job.id, job);
     this.controllers.set(job.id, controller);
-    Promise.resolve().then(() => run(job, controller.signal)).then((msg) => {
+    Promise.resolve().then(() => run2(job, controller.signal)).then((msg) => {
       job.status = "done";
       job.message = msg || "\u5B8C\u6210";
     }).catch((err) => {
@@ -894,7 +894,7 @@ function rangeOf(res) {
   const m = /^bytes (\d+)-\d+\/(\d+|\*)$/.exec(res.headers.get("content-range") || "");
   return m ? { start: Number(m[1]), total: Number(m[2]) || 0 } : null;
 }
-async function fetchInto(url, part, memo, { size, signal, onBytes, onVerify, slow }) {
+async function fetchInto(url, part, memo, { size: size2, signal, onBytes, onVerify, slow }) {
   let offset = await sizeOf(part);
   if (memo.bytes !== offset || !memo.hash) {
     memo.hash = createHash("sha256");
@@ -925,17 +925,17 @@ async function fetchInto(url, part, memo, { size, signal, onBytes, onVerify, slo
   try {
     const res = await fetch(url, { headers: offset ? { range: `bytes=${offset}-` } : {}, redirect: "follow", signal: both });
     if (res.status === 416) {
-      if (!size || offset >= size) return;
+      if (!size2 || offset >= size2) return;
       throw Object.assign(new Error("\u8FD9\u4E2A\u4E0B\u8F7D\u6E90\u63A5\u4E0D\u4E0A\u5DF2\u4E0B\u8F7D\u7684\u90E8\u5206\uFF0C\u6362\u4E0B\u4E00\u4E2A"), { noResume: true });
     }
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const range = res.status === 206 ? rangeOf(res) : null;
-    if (size && range?.total && range.total !== size) {
+    if (size2 && range?.total && range.total !== size2) {
       await res.body?.cancel();
       throw Object.assign(new Error("\u4E0B\u8F7D\u5230\u7684\u6587\u4EF6\u548C\u63D2\u4EF6\u8BB0\u5F55\u7684\u7248\u672C\u4E0D\u4E00\u81F4"), { mismatch: true });
     }
     const whole = res.status !== 200 || res.headers.get("content-encoding") ? 0 : Number(res.headers.get("content-length")) || 0;
-    if (size && whole && whole !== size) {
+    if (size2 && whole && whole !== size2) {
       await res.body?.cancel();
       throw new Error("\u4E0B\u8F7D\u6E90\u7ED9\u7684\u4E0D\u662F\u8FD9\u4E2A\u6A21\u578B\u6587\u4EF6\uFF08\u5927\u5C0F\u5BF9\u4E0D\u4E0A\uFF09\uFF0C\u591A\u534A\u662F\u7F51\u7EDC\u8981\u5148\u767B\u5F55\uFF0C\u6216\u8005\u4E0B\u8F7D\u6E90\u51FA\u4E86\u95EE\u9898");
     }
@@ -1072,15 +1072,27 @@ async function placeBlob(blob, dest, onCopy) {
     await rename(`${dest}.copy`, dest);
   }
 }
-async function adoptFile(file, { blobsDir, sha256s, size, signal, onBytes, onCopy }) {
+async function adoptFile(file, { blobsDir, sha256s, size: size2, signal, onBytes, onCopy }) {
   const accepted2 = sha256s.map((h) => h.toLowerCase());
-  if (await sizeOf(file) !== size) return null;
+  if (await sizeOf(file) !== size2) return null;
   const digest = await hashFile(file, { signal, onBytes });
   if (!accepted2.includes(digest)) return null;
-  await mkdir(blobsDir, { recursive: true });
-  await placeBlob(file, blobPath(blobsDir, digest), onCopy);
-  signal?.throwIfAborted();
+  await storeFile(file, blobsDir, digest, { signal, onCopy });
   return digest;
+}
+async function storeFile(file, blobsDir, digest, { signal = new AbortController().signal, onCopy } = {}) {
+  const blob = blobPath(blobsDir, digest);
+  await mkdir(blobsDir, { recursive: true });
+  let waited = false;
+  await withLock(blob, signal, () => {
+    waited = true;
+  }, async () => {
+    if (waited && existsSync2(blob)) return;
+    const [a, b] = await Promise.all([file, blob].map((f) => stat2(f, { bigint: true }).catch(() => null)));
+    if (a && b && a.dev === b.dev && a.ino === b.ino) return;
+    await placeBlob(file, blob, onCopy);
+  });
+  signal.throwIfAborted();
 }
 
 // src/quark.js
@@ -1127,12 +1139,13 @@ function unreadable(dir, err) {
   if (isMac && (err.code === "EPERM" || err.code === "EACCES")) return `\u7CFB\u7EDF\u4E0D\u8BA9\u63D2\u4EF6\u770B\u300C${dir}\u300D\u3002\u5230\u300C\u7CFB\u7EDF\u8BBE\u7F6E > \u9690\u79C1\u4E0E\u5B89\u5168\u6027 > \u6587\u4EF6\u4E0E\u6587\u4EF6\u5939\u300D\u91CC\u5141\u8BB8\uFF0C\u4F1A\u81EA\u52A8\u63A5\u7740\u7B49`;
   return `\u6253\u4E0D\u5F00\u300C${dir}\u300D\u8FD9\u4E2A\u6587\u4EF6\u5939\uFF08${err.code}\uFF09`;
 }
-async function fromClient({ folder, name, size, signal, take, onStatus = () => {
+async function fromClient({ folder, name, size: size2, signal, take, here = () => false, onStatus = () => {
 }, everyMs = 3e3 }) {
   const dot = name.lastIndexOf(".");
   const wrong = /* @__PURE__ */ new Set();
   let last = /* @__PURE__ */ new Map();
   for (; ; ) {
+    if (here()) return true;
     const { dir, text: text2 } = await folder();
     let say = `\u5728\u5938\u514B\u7F51\u9875\u91CC\u70B9\u300C\u4E0B\u8F7D\u300D\u6309\u94AE\uFF0C\u5938\u514B\u95EE\u5B58\u5230\u54EA\u91CC\u65F6\uFF0C\u9009${text2}`;
     const files = (await filesIn(dir).catch((err) => {
@@ -1143,7 +1156,7 @@ async function fromClient({ folder, name, size, signal, take, onStatus = () => {
     const now = /* @__PURE__ */ new Map();
     for (const f of files.filter((x) => x.name.endsWith(name.slice(dot)))) {
       const st = await stat3(f.path).catch(() => null);
-      if (st?.size === size) now.set(`${st.mtimeMs} ${f.path}`, f.path);
+      if (st?.size === size2) now.set(`${st.mtimeMs} ${f.path}`, f.path);
     }
     for (const [look, path] of now) {
       if (wrong.has(look)) {
@@ -1174,10 +1187,10 @@ var PARALLEL = 16;
 var STALL_MS2 = 6e4;
 var DRY_ROUNDS = 6;
 var SAVE_MS = 5e3;
-var pieceSize = (size) => (size > 2 * 1024 ** 3 ? 16 : 2) << 20;
-function pieces(size) {
-  const step = pieceSize(size);
-  return Array.from({ length: Math.ceil(size / step) }, (_, i) => [i * step, Math.min(step, size - i * step)]);
+var pieceSize = (size2) => (size2 > 2 * 1024 ** 3 ? 16 : 2) << 20;
+function pieces(size2) {
+  const step = pieceSize(size2);
+  return Array.from({ length: Math.ceil(size2 / step) }, (_, i) => [i * step, Math.min(step, size2 - i * step)]);
 }
 async function* chunksOf(body, signal) {
   const reader = body.getReader();
@@ -1200,7 +1213,7 @@ async function* chunksOf(body, signal) {
     });
   }
 }
-async function fetchPiece(fh, [offset, len], { sources, size, signal, onBytes, onWait, have, live: live2, pace, waitMs = 1e3, slowMs = 15e3 }) {
+async function fetchPiece(fh, [offset, len], { sources, size: size2, signal, onBytes, onWait, have, live: live2, pace, waitMs = 1e3, slowMs = 15e3 }) {
   const got = () => have.get(offset) || 0;
   let why = null;
   const attempt = async (source) => {
@@ -1220,7 +1233,7 @@ async function fetchPiece(fh, [offset, len], { sources, size, signal, onBytes, o
     try {
       const res = await fetch(source.url, { headers: { range: `bytes=${offset + from}-${offset + len - 1}` }, redirect: "follow", signal: either });
       const range = res.status === 206 ? rangeOf(res) : null;
-      if (range?.start !== offset + from || range.total && range.total !== size) {
+      if (range?.start !== offset + from || range.total && range.total !== size2) {
         await res.body?.cancel();
         throw new Error(res.ok ? "\u4E0B\u8F7D\u6E90\u7ED9\u7684\u4E0D\u662F\u8FD9\u4E2A\u6587\u4EF6\uFF0C\u6216\u8005\u4E0D\u652F\u6301\u5206\u6BB5\u4E0B\u8F7D" : `HTTP ${res.status}`);
       }
@@ -1282,18 +1295,18 @@ async function fetchPieces(fh, list, o) {
   }));
   if (failure) throw failure;
 }
-async function readRecord(record, size) {
+async function readRecord(record, size2) {
   let list = [];
   try {
     list = JSON.parse(await readFile(record, "utf8"));
   } catch {
   }
   const seen = new Map(Array.isArray(list) ? list.map((x) => Array.isArray(x) ? x : [x, Infinity]) : []);
-  return new Map(pieces(size).filter(([at]) => seen.get(at) > 0).map(([at, len]) => [at, Math.min(len, seen.get(at))]));
+  return new Map(pieces(size2).filter(([at]) => seen.get(at) > 0).map(([at, len]) => [at, Math.min(len, seen.get(at))]));
 }
-async function readPart(part, size) {
+async function readPart(part, size2) {
   const got = (await stat4(part).catch(() => null))?.size || 0;
-  return new Map(pieces(size).filter(([at]) => at < got).map(([at, len]) => [at, Math.min(len, got - at)]));
+  return new Map(pieces(size2).filter(([at]) => at < got).map(([at, len]) => [at, Math.min(len, got - at)]));
 }
 async function splitCost(blobsDir, f) {
   const blob = blobPath(blobsDir, f.sha256);
@@ -1708,6 +1721,7 @@ var Library = class {
     const byClient = (f) => this.inShare(m, f) && !existsSync4(blobPath(this.paths.blobs, f.sha256));
     const [late, now] = [m.files.filter(byClient), m.files.filter((f) => !byClient(f))];
     if (late.length && !folder) throw quarkOnly(m);
+    if (!late.length) job.arrived = true;
     job.total = this.missingBytes({ files: now });
     job.done = job.total - await this.remainingBytes({ ...m, files: now });
     const shas = {};
@@ -1743,6 +1757,8 @@ var Library = class {
   }
   /** Wait for the Quark client to finish a file, check it like any other, and take it over (its own copy stays). */
   async takeFromClient(f, job, signal, folder) {
+    const here = () => this.has(f);
+    if (here()) return;
     const name = basename2(f.path);
     const step = (arrived) => Object.assign(job, { waiting: !arrived, arrived, done: 0, total: arrived ? f.size : 0 });
     const take = async (file) => {
@@ -1768,7 +1784,7 @@ var Library = class {
       return ours;
     };
     step(false);
-    await fromClient({ folder, name, size: f.size, signal, take, everyMs: this.lookEveryMs, onStatus: (s) => {
+    await fromClient({ folder, name, size: f.size, signal, take, here, everyMs: this.lookEveryMs, onStatus: (s) => {
       job.message = s;
     } }).finally(() => {
       job.waiting = false;
@@ -1784,12 +1800,19 @@ var Library = class {
   /**
    * Use files the user already has: verify against the current and known older uploads, then link them in.
    * `locate(name)` returns where that file is: a folder search, or paths found in other apps (existing.js).
+   * `ready`: the hashes, by name, of files that were checked and put in the store a moment ago (pick.js).
    */
-  async import(m, locate, job, signal) {
+  async import(m, locate, job, signal, ready = {}) {
     job.total = m.files.reduce((a, f) => a + f.size, 0);
     const shas = {};
     for (const f of m.files) {
       const name = basename2(f.path);
+      if (ready[name]) {
+        await placeBlob(blobPath(this.paths.blobs, ready[name]), this.fileDest(m, f));
+        shas[name] = ready[name];
+        job.done += f.size;
+        continue;
+      }
       const candidate = await locate(name);
       if (!candidate && this.has(f)) {
         job.message = `\u6B63\u5728\u6821\u9A8C ${name}\uFF08\u5927\u6587\u4EF6\u9700\u8981\u4E00\u4E24\u5206\u949F\uFF09`;
@@ -2710,6 +2733,8 @@ var DEFAULT_STATE = {
   active: null,
   /** The folder the user's Quark client saves to; '' for the usual one. */
   quarkDir: "",
+  /** The folder of the last file the user picked (pick.js): the window opens there next time. */
+  pickDir: "",
   /** Downloads that have not finished, by model id ({ [id]: { autoStart, whole, via } }): picked up again when DSH starts. */
   pending: {},
   /** Refresh the model list from the web (a signed file; nothing about this computer is sent). */
@@ -2779,7 +2804,7 @@ var Store = class {
    * `patch` may be a function of the current value, for changes that depend on it (adding one pending download).
    */
   update(patch) {
-    const run = this.queue.then(async () => {
+    const run2 = this.queue.then(async () => {
       const current = await this.read();
       const next = { ...current, ...typeof patch === "function" ? patch(current) : patch };
       await mkdir6(dirname7(this.file), { recursive: true });
@@ -2789,9 +2814,9 @@ var Store = class {
       this.value = next;
       return next;
     });
-    this.queue = run.catch(() => {
+    this.queue = run2.catch(() => {
     });
-    return run;
+    return run2;
   }
 };
 
@@ -2829,10 +2854,10 @@ var Desk = class {
     this.lock = Promise.resolve();
   }
   exclusive(fn2) {
-    const run = this.lock.then(fn2);
-    this.lock = run.catch(() => {
+    const run2 = this.lock.then(fn2);
+    this.lock = run2.catch(() => {
     });
-    return run;
+    return run2;
   }
   async freeBytes() {
     const disk = await diskSpace(this.paths.root);
@@ -2998,23 +3023,24 @@ var Desk = class {
    * The download is remembered until it finishes or the user cancels it, so a DSH that was closed (or crashed)
    * half way picks it up again on the next start.
    * via 'quark': the user fetches the file with the Quark client and this waits for it (quark.js). The only way for an
-   * uncensored build.
+   * uncensored build. picked: the user had the file already (pick.js), so this is no download to count.
    */
-  async downloadModel(id, { autoStart = false, via = "" } = {}) {
+  async downloadModel(id, { autoStart = false, via = "", picked = false } = {}) {
     const m = this.lib.model(id);
     this.assertSupported(m);
     this.assertListed(m);
     if (via !== "quark") via = "";
     if (m.uncensored && !via) throw quarkOnly(m);
-    return this.jobs.start({ key: `model:${id}`, kind: "download", label: `\u4E0B\u8F7D ${m.name}`, target: id, autoStart, via }, async (job, signal) => {
+    return this.jobs.start({ key: `model:${id}`, kind: "download", label: `${picked ? "\u5BFC\u5165" : "\u4E0B\u8F7D"} ${m.name}`, target: id, autoStart, via }, async (job, signal) => {
       await this.setPending(id, autoStart, via);
       try {
         const settings = await this.store.read();
         assertRoom(await this.freeBytes(), await this.lib.roomBytes(m, await this.clientLinks(settings, via)), "\u4E0B\u8F7D");
         await this.prepareEngine(job, signal);
         await this.lib.download(m, job, signal, { folder: via ? async () => clientFolder((await this.store.read()).quarkDir) : null });
+        this.closePick(id);
         this.staleCatalog();
-        noteEvent(this, "download", m.id);
+        if (!picked) noteEvent(this, "download", m.id);
       } catch (err) {
         if (job.userCancelled) await this.clearPending(id);
         throw err;
@@ -3054,14 +3080,17 @@ var Desk = class {
   /**
    * Import from a folder the user typed, or (no folder) from the files found in another app on this computer. It takes
    * over from a download that is waiting for the Quark client, once every file it needs is known to be there.
+   * ready: set by pick.js, for files it has checked and put in the store.
    */
-  async importModel(id, dir, { autoStart = false } = {}) {
+  async importModel(id, dir, { autoStart = false, ready } = {}) {
     const m = this.lib.model(id);
     this.assertSupported(m);
     this.assertListed(m);
     let locate;
     let found = null;
-    if (typeof dir === "string" && dir.trim()) {
+    if (ready) {
+      locate = async () => null;
+    } else if (typeof dir === "string" && dir.trim()) {
       locate = (name) => findIn(dir.trim(), name);
     } else {
       found = locateModel(m, await this.existing(true));
@@ -3083,11 +3112,12 @@ var Desk = class {
       try {
         if (found) assertRoom(await this.freeBytes(), await importBytes(this.paths.root, m, found), "\u590D\u5236");
         await this.prepareEngine(job, signal);
-        await this.lib.import(m, locate, job, signal);
+        await this.lib.import(m, locate, job, signal, ready);
       } catch (err) {
         if (over && job.userCancelled) await this.clearPending(id);
         throw err;
       }
+      this.closePick(id);
       this.staleCatalog();
       await this.clearPending(id);
       if (autoStart) this.startAfterCurrent(id).catch(() => {
@@ -3095,9 +3125,14 @@ var Desk = class {
       return autoStart ? `${m.name} \u5DF2\u5BFC\u5165\uFF0C\u6B63\u5728\u542F\u52A8` : `${m.name} \u5DF2\u5BFC\u5165`;
     });
   }
+  /** The model is installed: a window still open for picking its file (pick.js) has nothing left to ask. */
+  closePick(id) {
+    const pick = this.jobs.active("pick");
+    if (pick?.target === id && pick.waiting) this.jobs.cancel(pick.id);
+  }
   async deleteModel(id) {
     const m = this.lib.model(id);
-    const writing = () => this.jobs.list().some((j) => isRunningJob(j) && !j.waiting && (j.kind === "download" || j.kind === "import"));
+    const writing = () => this.jobs.list().some((j) => isRunningJob(j) && !j.waiting && ["download", "import", "pick"].includes(j.kind));
     if (this.jobs.list().some((j) => isRunningJob(j) && j.target === id)) throw busyError("\u8FD9\u4E2A\u6A21\u578B\u6B63\u5728\u4E0B\u8F7D\u6216\u542F\u52A8\uFF0C\u5148\u53D6\u6D88\u6216\u7B49\u5B83\u5B8C\u6210\u518D\u5220\u9664");
     if (writing()) throw busyError("\u6709\u6A21\u578B\u6B63\u5728\u4E0B\u8F7D\u6216\u5BFC\u5165\uFF0C\u5B83\u4EEC\u53EF\u80FD\u5171\u7528\u6587\u4EF6\uFF0C\u7B49\u5B8C\u6210\u540E\u518D\u5220\u9664");
     if (this.server.status().modelId === id) await this.stopModel();
@@ -3273,10 +3308,10 @@ function json(res, status, body) {
 }
 async function readBody(req) {
   const chunks = [];
-  let size = 0;
+  let size2 = 0;
   for await (const chunk of req) {
-    size += chunk.length;
-    if (size > MAX_JSON) throw httpError(413, "\u5185\u5BB9\u592A\u5927");
+    size2 += chunk.length;
+    if (size2 > MAX_JSON) throw httpError(413, "\u5185\u5BB9\u592A\u5927");
     chunks.push(chunk);
   }
   if (!chunks.length) return {};
@@ -3288,9 +3323,9 @@ async function readBody(req) {
 }
 
 // src/routes.js
-import { spawn as spawn3 } from "node:child_process";
+import { spawn as spawn4 } from "node:child_process";
 import { mkdir as mkdir7, readFile as readFile6 } from "node:fs/promises";
-import { join as join12 } from "node:path";
+import { join as join13 } from "node:path";
 
 // src/exam-art.js
 var ARTIFACT_CSP = "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline' blob:; worker-src blob:; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; font-src data:";
@@ -3319,8 +3354,8 @@ var CODE_TESTS = [
 function codePage(task, code) {
   const worker = `${code}
 ;onmessage=function(){var t=${JSON.stringify(CODE_TESTS)},p=0,e='';try{for(var i=0;i<t.length;i++){var r=mergeIntervals(JSON.parse(JSON.stringify(t[i][0])));if(JSON.stringify(r)===JSON.stringify(t[i][1]))p++}}catch(x){e=String(x&&x.message||x).slice(0,200)}postMessage({passed:p,total:t.length,error:e})}`;
-  const run = `var done=false;try{var w=new Worker(URL.createObjectURL(new Blob([${JSON.stringify(worker)}],{type:'text/javascript'})));w.onmessage=function(m){done=true;lmReport(m.data);w.terminate()};w.onerror=function(x){done=true;lmReport({passed:0,total:${CODE_TESTS.length},error:String(x.message||'\u4EE3\u7801\u6709\u8BED\u6CD5\u9519\u8BEF').slice(0,200)})};w.postMessage(1);setTimeout(function(){if(!done){w.terminate();lmReport({passed:0,total:${CODE_TESTS.length},error:'\u8FD0\u884C\u8D85\u8FC7 3 \u79D2\uFF0C\u88AB\u505C\u6B62\u4E86'})}},3000)}catch(x){lmReport({passed:0,total:${CODE_TESTS.length},error:String(x.message||x).slice(0,200)})}`;
-  return frame(task, "", `<script>${esc(run)}</script>`);
+  const run2 = `var done=false;try{var w=new Worker(URL.createObjectURL(new Blob([${JSON.stringify(worker)}],{type:'text/javascript'})));w.onmessage=function(m){done=true;lmReport(m.data);w.terminate()};w.onerror=function(x){done=true;lmReport({passed:0,total:${CODE_TESTS.length},error:String(x.message||'\u4EE3\u7801\u6709\u8BED\u6CD5\u9519\u8BEF').slice(0,200)})};w.postMessage(1);setTimeout(function(){if(!done){w.terminate();lmReport({passed:0,total:${CODE_TESTS.length},error:'\u8FD0\u884C\u8D85\u8FC7 3 \u79D2\uFF0C\u88AB\u505C\u6B62\u4E86'})}},3000)}catch(x){lmReport({passed:0,total:${CODE_TESTS.length},error:String(x.message||x).slice(0,200)})}`;
+  return frame(task, "", `<script>${esc(run2)}</script>`);
 }
 var WATCH = `var lmErr=[];addEventListener('error',function(e){lmErr.push(String(e.message||'\u811A\u672C\u51FA\u9519').slice(0,160))});
 function lmSnap(){var c=document.querySelector('canvas');if(!c||!c.width||!c.height)return null;try{var t=document.createElement('canvas');t.width=t.height=32;var x=t.getContext('2d');x.drawImage(c,0,0,32,32);var d=x.getImageData(0,0,32,32).data,h=0,ink=0;for(var i=0;i<d.length;i+=4){h=(h*31+d[i]+d[i+1]*3+d[i+2]*7+d[i+3])%1000000007;if(d[i+3]>0&&(d[i]+d[i+1]+d[i+2])>24)ink++}return{h:h,ink:ink}}catch(e){return null}}
@@ -3638,9 +3673,290 @@ async function recordVerdict(desk, id, taskId, seen) {
   });
 }
 
+// src/pick.js
+import { readdir as readdir5, realpath, stat as stat7 } from "node:fs/promises";
+import { homedir as homedir4 } from "node:os";
+import { basename as basename7, dirname as dirname9, join as join11 } from "node:path";
+
+// src/choose.js
+import { spawn as spawn3 } from "node:child_process";
+var WHERE = {
+  darwin: "\u9009\u62E9\u7A97\u53E3\u5DF2\u7ECF\u6253\u5F00\uFF0C\u5728\u91CC\u9762\u70B9\u4E2D\u4E0B\u597D\u7684\u6587\u4EF6\uFF0C\u518D\u70B9\u300C\u9009\u8FD9\u4E2A\u6587\u4EF6\u300D\u3002\u6CA1\u770B\u5230\u7684\u8BDD\uFF0C\u5B83\u53EF\u80FD\u88AB\u522B\u7684\u7A97\u53E3\u6321\u4F4F\u4E86\uFF0C\u770B\u770B\u5C4F\u5E55\u4E0B\u65B9\u7684\u7A0B\u5E8F\u575E\uFF0C\u70B9\u6700\u53F3\u8FB9\u65B0\u51FA\u73B0\u7684\u90A3\u4E2A\u56FE\u6807",
+  win32: "\u9009\u62E9\u7A97\u53E3\u5DF2\u7ECF\u6253\u5F00\uFF0C\u5728\u91CC\u9762\u70B9\u4E2D\u4E0B\u597D\u7684\u6587\u4EF6\uFF0C\u518D\u70B9\u300C\u6253\u5F00\u300D\u3002\u6CA1\u770B\u5230\u7684\u8BDD\uFF0C\u5B83\u53EF\u80FD\u88AB\u522B\u7684\u7A97\u53E3\u6321\u4F4F\u4E86\uFF0C\u70B9\u4E00\u4E0B\u5C4F\u5E55\u4E0B\u65B9\u4EFB\u52A1\u680F\u91CC\u65B0\u51FA\u73B0\u7684\u90A3\u4E2A\u56FE\u6807",
+  linux: "\u9009\u62E9\u7A97\u53E3\u5DF2\u7ECF\u6253\u5F00\uFF0C\u5728\u91CC\u9762\u70B9\u4E2D\u4E0B\u597D\u7684\u6587\u4EF6\uFF0C\u518D\u70B9\u300C\u6253\u5F00\u300D\u3002\u6CA1\u770B\u5230\u7684\u8BDD\uFF0C\u5B83\u53EF\u80FD\u88AB\u522B\u7684\u7A97\u53E3\u6321\u4F4F\u4E86\uFF0C\u628A\u522B\u7684\u7A97\u53E3\u79FB\u5F00\u770B\u770B"
+};
+var MAC = `
+ObjC.import('AppKit');
+ObjC.import('stdlib');
+ObjC.bindFunction('getppid', ['int', []]);
+function run(argv) {
+  var app = $.NSApplication.sharedApplication;
+  app.setActivationPolicy($.NSApplicationActivationPolicyRegular);
+  var menu = $.NSMenu.alloc.init, item = $.NSMenuItem.alloc.init, edit = $.NSMenu.alloc.initWithTitle('Edit');
+  menu.addItem($.NSMenuItem.alloc.init);
+  item.submenu = edit;
+  menu.addItem(item);
+  [['Cut', 'cut:', 'x'], ['Copy', 'copy:', 'c'], ['Paste', 'paste:', 'v'], ['Select All', 'selectAll:', 'a']].forEach(function (e) {
+    edit.addItemWithTitleActionKeyEquivalent(e[0], e[1], e[2]);
+  });
+  app.mainMenu = menu;
+  var panel = $.NSOpenPanel.openPanel;
+  panel.canChooseFiles = true;
+  panel.canChooseDirectories = false;
+  panel.allowsMultipleSelection = false;
+  panel.allowedFileTypes = $(['gguf']);
+  panel.message = argv[0];
+  panel.prompt = argv[1];
+  panel.directoryURL = $.NSURL.fileURLWithPath(argv[2]);
+  var parent = $.getppid(), told = false;
+  var timer = $.NSTimer.timerWithTimeIntervalRepeatsBlock(0.5, true, function () {
+    if (!told) $.NSFileHandle.fileHandleWithStandardOutput.writeData($('OPEN\\n').dataUsingEncoding($.NSUTF8StringEncoding));
+    told = true;
+    if (panel.level < $.NSModalPanelWindowLevel) panel.level = $.NSModalPanelWindowLevel;
+    if ($.getppid() !== parent) $.exit(0);
+  });
+  $.NSRunLoop.currentRunLoop.addTimerForMode(timer, $.NSModalPanelRunLoopMode);
+  $.NSOperationQueue.mainQueue.addOperationWithBlock(function () { app.activateIgnoringOtherApps(true); });
+  if (panel.runModal !== $.NSModalResponseOK || panel.URLs.count < 1) return '';
+  return ObjC.unwrap(panel.URLs.objectAtIndex(0).path);
+}`;
+var WINDOWS = `
+$ErrorActionPreference = 'Stop'
+$u = $null
+try { $u = Add-Type -PassThru -Namespace LocalModel -Name User32 -MemberDefinition '
+[DllImport("user32.dll")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr c);
+[DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+[DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int c);
+[DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+[DllImport("user32.dll")] public static extern void keybd_event(byte k, byte s, uint f, UIntPtr e);' } catch {}
+if ($u) { try { if ($u::SetThreadDpiAwarenessContext([IntPtr](-4)) -eq [IntPtr]::Zero) { throw 'old' } } catch { try { [void]$u::SetProcessDPIAware() } catch {} } }
+Add-Type -AssemblyName System.Windows.Forms
+[Windows.Forms.Application]::EnableVisualStyles()
+$f = New-Object Windows.Forms.Form
+$f.Text = $env:LOCAL_MODEL_PICK_TITLE
+$f.FormBorderStyle = 'None'
+$f.StartPosition = 'CenterScreen'
+$f.Width = 1
+$f.Height = 1
+$f.Opacity = 0
+$f.TopMost = $true
+$f.Show()
+if ($u) { try {
+  [void]$u::ShowWindow($f.Handle, 5)
+  $u::keybd_event(18, 0, 0, [UIntPtr]::Zero)
+  $u::keybd_event(18, 0, 2, [UIntPtr]::Zero)
+  [void]$u::SetForegroundWindow($f.Handle)
+} catch {} }
+$f.Activate()
+$parent = $null
+try { $parent = [Diagnostics.Process]::GetProcessById([int]$env:LOCAL_MODEL_PICK_PARENT) } catch {}
+$script:told = $false
+$timer = New-Object Windows.Forms.Timer
+$timer.Interval = 500
+$timer.add_Tick({
+  if (-not $script:told) { $script:told = $true; [Console]::Out.WriteLine('OPEN') }
+  if ($parent -and $parent.HasExited) { [Environment]::Exit(0) }
+})
+$timer.Start()
+$d = New-Object Windows.Forms.OpenFileDialog
+$d.Title = $env:LOCAL_MODEL_PICK_TITLE
+$d.InitialDirectory = $env:LOCAL_MODEL_PICK_DIR
+$d.Filter = $env:LOCAL_MODEL_PICK_FILTER
+if ($d.ShowDialog($f) -eq [Windows.Forms.DialogResult]::OK) { [Console]::Out.Write([Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($d.FileName))) }
+`;
+function run(cmd, args2, { env, signal, openMs = 0 }) {
+  return new Promise((resolve2, reject) => {
+    const out = [];
+    let child;
+    try {
+      child = spawn3(cmd, args2, { env: { ...process.env, ...env }, signal, windowsHide: true, stdio: ["ignore", "pipe", "ignore"] });
+    } catch {
+      return resolve2({ code: -1, stdout: "" });
+    }
+    const text2 = () => Buffer.concat(out).toString("utf8");
+    const opened = () => /^OPEN\r?\n/.test(text2());
+    const timer = openMs && setTimeout(() => {
+      if (opened()) return;
+      child.kill();
+      child.stdout.destroy();
+      resolve2({ code: -1, stdout: "" });
+    }, openMs);
+    child.stdout.on("data", (d) => out.push(d));
+    child.on("error", (err) => {
+      clearTimeout(timer);
+      return signal.aborted ? reject(new Error("\u5DF2\u53D6\u6D88")) : resolve2({ code: -1, stdout: "", missing: err.code === "ENOENT" });
+    });
+    child.on("close", (code) => {
+      clearTimeout(timer);
+      resolve2({ code: code ?? -1, stdout: text2().replace(/^OPEN\r?\n/, "") });
+    });
+  });
+}
+async function chooseFile({ title, dir, signal, platform: platform2 = process.platform, env = process.env, openMs = 4e4, exec = run }) {
+  const none = () => Object.assign(new Error("\u8FD9\u53F0\u7535\u8111\u6253\u4E0D\u5F00\u7CFB\u7EDF\u7684\u9009\u62E9\u7A97\u53E3\u3002\u8BF7\u6539\u6210\u586B\u6587\u4EF6\u6240\u5728\u7684\u6587\u4EF6\u5939"), { noWindow: true });
+  let r;
+  let path;
+  if (platform2 === "darwin") {
+    r = await exec("osascript", ["-l", "JavaScript", "-e", MAC, title, "\u9009\u8FD9\u4E2A\u6587\u4EF6", dir], { signal, openMs });
+    path = r.stdout.replace(/\n$/, "");
+  } else if (platform2 === "win32") {
+    r = await exec("powershell", ["-NoProfile", "-STA", "-Command", WINDOWS], { signal, openMs, env: {
+      PSModulePath: void 0,
+      // inherited from PowerShell 7 it keeps 5.1 from finding its own commands
+      LOCAL_MODEL_PICK_TITLE: title,
+      LOCAL_MODEL_PICK_DIR: dir,
+      LOCAL_MODEL_PICK_FILTER: "\u6A21\u578B\u6587\u4EF6 (*.gguf)|*.gguf",
+      LOCAL_MODEL_PICK_PARENT: String(process.pid)
+    } });
+    path = Buffer.from(r.stdout.trim(), "base64").toString("utf8");
+    if (path && !/^([a-z]:|\\)\\/i.test(path)) throw none();
+  } else {
+    if (!env.DISPLAY && !env.WAYLAND_DISPLAY) throw none();
+    r = await exec("zenity", ["--file-selection", `--title=${title}`, `--filename=${dir.replace(/\/*$/, "/")}`, "--file-filter=GGUF | *.gguf *.GGUF"], { signal });
+    if (r.missing) r = await exec("kdialog", ["--title", title, "--getopenfilename", dir, "*.gguf *.GGUF|GGUF"], { signal });
+    path = r.stdout.replace(/\n$/, "");
+    if (r.code === 1) return null;
+  }
+  if (signal.aborted) throw new Error("\u5DF2\u53D6\u6D88");
+  if (r.code !== 0) throw none();
+  return path || null;
+}
+
+// src/pick.js
+var busy = (msg) => Object.assign(new Error(msg), { status: 409 });
+var size = (b) => b < 1024 ** 3 ? `${Math.ceil(b / 1024 ** 2)}MB` : `${(b / 1024 ** 3).toFixed(1)}G`;
+var stem = (f) => basename7(f.path).replace(/\.gguf$/i, "");
+var hashes = (f) => [f.sha256, ...f.altSha256 || []].map((h) => h.toLowerCase());
+function fromHere(req) {
+  const local = /^(127(\.\d{1,3}){3}|localhost|\[::1\])$/;
+  const from = String(req.socket?.remoteAddress || "").replace(/^::ffff:/, "").replace(/^::1$/, "[::1]");
+  const host = String(req.headers?.host || "").replace(/:\d+$/, "").toLowerCase();
+  return local.test(from) && local.test(host) && !req.headers["x-forwarded-for"] && !req.headers.forwarded;
+}
+function wrongFile(lib, m, name, bytes, sha, hide) {
+  const all = lib.catalog.flatMap((x) => x.files.map((f) => ({ x, f })));
+  const elsewhere = (x) => hide && x.uncensored ? `\u300C${name}\u300D\u4E0D\u662F\u300C${m.name}\u300D\u7684\u6587\u4EF6\uFF0C\u662F\u522B\u4EBA\u6539\u8FC7\u7684\u53E6\u4E00\u4E2A\u7248\u672C\u3002\u8BF7\u91CD\u65B0\u9009` : `\u300C${name}\u300D\u662F\u300C${x.name}\u300D\u7684\u6587\u4EF6\uFF0C\u4E0D\u662F\u300C${m.name}\u300D\u7684\u3002\u8BF7\u91CD\u65B0\u9009\uFF0C\u6216\u8005\u5230\u300C${x.name}\u300D\u90A3\u4E00\u884C\u53BB\u5BFC\u5165\u5B83`;
+  const twin = sha && all.find(({ f }) => hashes(f).includes(sha));
+  if (twin) return elsewhere(twin.x);
+  if (m.files.some((f) => f.size === bytes)) return `\u300C${name}\u300D\u5927\u5C0F\u662F\u5BF9\u7684\uFF0C\u4F46\u5185\u5BB9\u548C\u539F\u7248\u4E0D\u4E00\u6837\uFF1A\u53EF\u80FD\u4E0B\u8F7D\u65F6\u574F\u4E86\uFF0C\u4E5F\u53EF\u80FD\u662F\u522B\u4EBA\u6539\u8FC7\u7684\u7248\u672C\u3002\u8BF7\u91CD\u65B0\u4E0B\u8F7D\u4E00\u6B21\uFF0C\u518D\u9009\u65B0\u4E0B\u597D\u7684\u90A3\u4E2A`;
+  const begun = ({ f }) => name.startsWith(stem(f)) && bytes < f.size;
+  const part = m.files.find((f) => begun({ f }));
+  if (part) return `\u300C${name}\u300D\u8FD8\u6CA1\u4E0B\u5B8C\uFF1A\u5B8C\u6574\u7684\u6709 ${size(part.size)}\uFF0C\u73B0\u5728\u53EA\u6709 ${size(bytes)}\u3002\u7B49\u5B83\u4E0B\u5B8C\u518D\u9009\uFF1B\u4E0B\u8F7D\u5DF2\u7ECF\u505C\u4E86\u7684\u8BDD\uFF0C\u8BF7\u91CD\u65B0\u4E0B\u8F7D`;
+  const other = all.find(begun);
+  if (other) return `\u770B\u540D\u5B57\uFF0C${elsewhere(other.x).replace("\u3002\u8BF7", "\uFF0C\u800C\u4E14\u8FD8\u6CA1\u4E0B\u5B8C\u3002\u8BF7")}`;
+  const [main] = m.files;
+  return `\u300C${name}\u300D\u4E0D\u662F\u300C${m.name}\u300D\u7684\u6587\u4EF6\u3002\u8981\u9009\u7684\u90A3\u4E2A\u6709 ${size(main.size)}\uFF0C\u540D\u5B57\u5F00\u5934\u662F\u300C${stem(main)}\u300D\uFF1B\u4F60\u9009\u7684\u8FD9\u4E2A\u662F ${size(bytes)}`;
+}
+async function sibling(dir, f) {
+  const names = (await readdir5(dir)).filter((n) => n.startsWith(stem(f)) || /\.gguf$/i.test(n)).sort((a, b) => (b === basename7(f.path)) - (a === basename7(f.path)));
+  const paths = [];
+  for (const n of names) if (/\.gguf$/i.test(n) && (await stat7(join11(dir, n)).catch(() => null))?.size === f.size) paths.push(join11(dir, n));
+  return { paths, begun: names.some((n) => n.startsWith(stem(f)) && UNDER_WAY.test(n)) };
+}
+async function checkFiles(lib, m, picked, { job, signal, hide = false }) {
+  const hash = (path2) => hashFile(path2, { signal, onBytes: (n) => {
+    job.done += n;
+  } });
+  const name = basename7(picked);
+  if (UNDER_WAY.test(name)) throw new Error(`\u300C${name}\u300D\u8FD8\u6CA1\u4E0B\u5B8C\u3002\u7B49\u5938\u514B\u4E0B\u5B8C\uFF0C\u6587\u4EF6\u540D\u4F1A\u53D8\u6210 .gguf \u7ED3\u5C3E\uFF0C\u90A3\u65F6\u518D\u9009`);
+  const path = await realpath(picked).catch(() => picked);
+  const { size: bytes } = await stat7(path);
+  job.total = bytes;
+  const known = lib.catalog.some((x) => x.files.some((f) => f.size === bytes));
+  const sha = known ? await hash(path) : "";
+  const own = known && m.files.find((f) => hashes(f).includes(sha));
+  if (!own) throw new Error(wrongFile(lib, m, name, bytes, sha, hide));
+  const out = [{ name: basename7(own.path), path, sha, size: bytes }];
+  const missing = [];
+  const more = [];
+  for (const f of m.files) {
+    if (f === own || lib.has(f)) continue;
+    if (m.uncensored && !lib.inShare(m, f) && isLocked(blobPath(lib.paths.blobs, f.sha256))) continue;
+    const { paths, begun } = await sibling(dirname9(picked), f);
+    if (paths.length) more.push({ f, paths });
+    else if (!m.uncensored || lib.inShare(m, f)) missing.push(`${basename7(f.path)}${begun ? "\uFF08\u8FD8\u6CA1\u4E0B\u5B8C\uFF09" : ""}`);
+  }
+  if (missing.length) throw new Error(`\u300C${name}\u300D\u662F\u5BF9\u7684\uFF0C\u4F46\u300C${m.name}\u300D\u4E00\u5171\u6709 ${m.files.length} \u4E2A\u6587\u4EF6\uFF0C\u540C\u4E00\u4E2A\u6587\u4EF6\u5939\u91CC\u8FD8\u7F3A ${missing.join("\u3001")}\u3002\u628A\u5B83\u4EEC\u653E\u5728\u540C\u4E00\u4E2A\u6587\u4EF6\u5939\u91CC\u518D\u9009\u4E00\u6B21`);
+  for (const { f, paths } of more) {
+    job.total += f.size;
+    let hit = null;
+    for (const p of paths) {
+      const before = job.done;
+      const real = await realpath(p).catch(() => p);
+      const got = await hash(real);
+      if (hashes(f).includes(got)) {
+        hit = { name: basename7(f.path), path: real, sha: got, size: f.size };
+        break;
+      }
+      job.done = before;
+    }
+    if (hit) out.push(hit);
+    else if (!m.uncensored || lib.inShare(m, f)) throw new Error(`\u300C${name}\u300D\u662F\u5BF9\u7684\uFF0C\u4F46\u540C\u4E00\u4E2A\u6587\u4EF6\u5939\u91CC\u7684\u300C${basename7(paths[0])}\u300D\u5185\u5BB9\u548C\u539F\u7248\u4E0D\u4E00\u6837\uFF0C\u53EF\u80FD\u4E0B\u8F7D\u65F6\u574F\u4E86\u3002\u8BF7\u91CD\u65B0\u4E0B\u8F7D\u90A3\u4E00\u4E2A\uFF0C\u518D\u9009\u4E00\u6B21`);
+  }
+  return out;
+}
+function plain(err, path) {
+  if (isMac && (err.code === "EPERM" || err.code === "EACCES")) return new Error(`\u7CFB\u7EDF\u4E0D\u8BA9\u63D2\u4EF6\u770B\u300C${path}\u300D\u3002\u5230\u300C\u7CFB\u7EDF\u8BBE\u7F6E > \u9690\u79C1\u4E0E\u5B89\u5168\u6027 > \u6587\u4EF6\u4E0E\u6587\u4EF6\u5939\u300D\u91CC\u5141\u8BB8\uFF0C\u518D\u9009\u4E00\u6B21`);
+  if (err.code === "EBUSY" || err.code === "EPERM" || err.code === "EACCES") return new Error(`\u300C${basename7(path)}\u300D\u6B63\u88AB\u522B\u7684\u8F6F\u4EF6\u5360\u7740\uFF0C\u591A\u534A\u8FD8\u5728\u4E0B\u8F7D\u6216\u8005\u6B63\u5728\u6740\u6BD2\uFF0C\u8FC7\u4E00\u4F1A\u513F\u518D\u9009`);
+  if (err.code === "ENOENT") return new Error(`\u300C${basename7(path)}\u300D\u4E0D\u89C1\u4E86\uFF0C\u53EF\u80FD\u521A\u88AB\u79FB\u8D70\u6216\u6539\u4E86\u540D\u5B57\uFF0C\u8BF7\u91CD\u65B0\u9009`);
+  return err;
+}
+async function firstFolder(settings) {
+  for (const dir of [settings.pickDir, (await clientFolder(settings.quarkDir)).dir]) if (dir && (await stat7(dir).catch(() => null))?.isDirectory()) return dir;
+  return homedir4();
+}
+function pickFile(desk, id, { autoStart = false, choose = chooseFile } = {}) {
+  const m = desk.lib.model(id);
+  desk.assertSupported(m);
+  desk.assertListed(m);
+  const open3 = desk.jobs.active("pick");
+  if (open3?.target === id) return open3;
+  if (open3) throw busy(`\u6B63\u5728\u7ED9\u300C${desk.lib.model(open3.target).name}\u300D\u9009\u6587\u4EF6\uFF0C\u5148\u9009\u5B8C\u6216\u8005\u70B9\u300C\u53D6\u6D88\u300D\uFF0C\u518D\u9009\u8FD9\u4E2A`);
+  const fetching = (late) => {
+    const job = desk.jobs.active(`model:${id}`);
+    if (job && (job.via !== "quark" || job.arrived && !late)) throw busy(`\u300C${m.name}\u300D\u6B63\u5728\u4E0B\u8F7D\u6216\u5B89\u88C5\uFF0C\u4E0D\u7528\u518D\u9009\u6587\u4EF6\u3002\u60F3\u6539\u7528\u81EA\u5DF1\u7684\u6587\u4EF6\uFF0C\u5148\u70B9\u300C\u53D6\u6D88\u300D`);
+    return job;
+  };
+  fetching();
+  const started = desk.jobs.start({ key: "pick", kind: "pick", label: "\u9009\u62E9\u6587\u4EF6", target: id }, async (job, signal) => {
+    const picked = await choose({ title: `\u9009\u62E9\u300C${m.name}\u300D\u7684\u6A21\u578B\u6587\u4EF6\uFF08.gguf\uFF09`, dir: await firstFolder(await desk.store.read()), signal }).catch((err) => {
+      job.noWindow = Boolean(err.noWindow);
+      throw err;
+    });
+    if (!picked) {
+      desk.jobs.cancel(job.id);
+      throw new Error("\u5DF2\u53D6\u6D88");
+    }
+    Object.assign(job, { waiting: false, message: `\u6B63\u5728\u6838\u5BF9 ${basename7(picked)}\uFF08\u5927\u6587\u4EF6\u9700\u8981\u4E00\u4E24\u5206\u949F\uFF09` });
+    const { showUncensored, pending: pending2 } = await desk.store.update({ pickDir: dirname9(picked) });
+    const files = await checkFiles(desk.lib, m, picked, { job, signal, hide: !showUncensored }).catch((err) => {
+      throw plain(err, picked);
+    });
+    const copied = [];
+    for (const f of files) if (!await sameDisk(dirname9(f.path), desk.paths.root)) copied.push(f.size);
+    assertRoom(await desk.freeBytes(), copied.reduce((a, b) => a + b, 0), "\u590D\u5236");
+    if (await desk.lib.installed(m)) return "\u5DF2\u7ECF\u88C5\u597D\u4E86";
+    fetching(true);
+    const onCopy = () => {
+      job.message = "\u6587\u4EF6\u5728\u53E6\u4E00\u4E2A\u786C\u76D8\u4E0A\uFF0C\u6B63\u5728\u590D\u5236\u8FC7\u6765";
+    };
+    for (const f of files) await storeFile(f.path, desk.paths.blobs, f.sha, { signal, onCopy }).catch((err) => {
+      throw plain(err, f.path);
+    });
+    if (await desk.lib.installed(m)) return "\u5DF2\u7ECF\u88C5\u597D\u4E86";
+    const wait = fetching(true);
+    autoStart ||= pending2?.[id]?.autoStart === true;
+    if (wait) Object.assign(wait, { arrived: true }, wait.waiting && { message: "\u6587\u4EF6\u9009\u597D\u4E86\uFF0C\u9A6C\u4E0A\u88C5\u597D" });
+    else if (m.uncensored) await desk.downloadModel(id, { autoStart, via: "quark", picked: true });
+    else await desk.importModel(id, "", { autoStart, ready: Object.fromEntries(files.map((f) => [f.name, f.sha])) });
+    return "\u6587\u4EF6\u6838\u5BF9\u901A\u8FC7";
+  });
+  return Object.assign(started, { waiting: true, message: WHERE[process.platform] || WHERE.linux });
+}
+
 // src/suggest.js
 import { readFileSync as readFileSync6 } from "node:fs";
-import { join as join11 } from "node:path";
+import { join as join12 } from "node:path";
 var SUGGEST_URL = "https://bdmx.ai/api/local-model/suggest";
 var SUGGEST_VERSION = 1;
 var NEED_MAX = 2e3;
@@ -3651,7 +3967,7 @@ function contactProblem(contact) {
   if (contact.includes("@") && !EMAIL.test(contact)) return "\u90AE\u7BB1\u597D\u50CF\u6CA1\u5199\u5168\uFF0C\u8BF7\u68C0\u67E5\u4E00\u4E0B";
   return null;
 }
-var PLUGIN_VERSION3 = JSON.parse(readFileSync6(join11(PLUGIN_DIR, "package.json"), "utf8")).version;
+var PLUGIN_VERSION3 = JSON.parse(readFileSync6(join12(PLUGIN_DIR, "package.json"), "utf8")).version;
 var fail = (message, status) => Object.assign(new Error(message), { status });
 function suggestPayload({ contact, need, hw }) {
   const c = hw ? computerInfo(hw) : null;
@@ -3694,7 +4010,7 @@ async function sendSuggestion(desk, body, { url, fetchImpl = fetch, detect = det
 // src/routes.js
 function openFolder(dir) {
   const cmd = isWin ? "explorer" : isMac ? "open" : "xdg-open";
-  const child = spawn3(cmd, [dir], { detached: true, stdio: "ignore", windowsHide: true });
+  const child = spawn4(cmd, [dir], { detached: true, stdio: "ignore", windowsHide: true });
   child.on("error", () => {
   });
   child.unref();
@@ -3705,7 +4021,7 @@ async function route(desk, req, res, path, query) {
       case "state":
         return json(res, 200, await desk.state({ refresh: Boolean(query.get("refresh")) }));
       case "log": {
-        const text2 = await readFile6(join12(desk.paths.logs, "server.log"), "utf8").catch(() => "");
+        const text2 = await readFile6(join13(desk.paths.logs, "server.log"), "utf8").catch(() => "");
         return json(res, 200, { log: text2.slice(-2e4) });
       }
       // What the chat's input box asks every few seconds: nothing but whether the model is resting or waking.
@@ -3741,6 +4057,10 @@ async function route(desk, req, res, path, query) {
       return json(res, 200, { job: await desk.downloadModel(body.id, { autoStart: body.autoStart === true, via: body.via }) });
     case "model/import":
       return json(res, 200, { job: await desk.importModel(body.id, body.dir, { autoStart: body.autoStart === true }) });
+    case "model/pick": {
+      if (!fromHere(req)) throw httpError(403, "\u9009\u62E9\u7A97\u53E3\u53EA\u80FD\u5728\u88C5\u4E86\u63D2\u4EF6\u7684\u8FD9\u53F0\u7535\u8111\u4E0A\u6253\u5F00\u3002\u8BF7\u5728\u90A3\u53F0\u7535\u8111\u4E0A\u70B9\uFF0C\u6216\u8005\u6539\u7528\u300C\u624B\u52A8\u586B\u6587\u4EF6\u5939\u300D");
+      return json(res, 200, { job: pickFile(desk, body.id, { autoStart: body.autoStart === true }) });
+    }
     case "model/delete":
       await desk.deleteModel(body.id);
       return json(res, 200, { ok: true });
@@ -3811,13 +4131,13 @@ function countDaily(desk, { everyMs = HOUR_MS2, ...opts } = {}) {
 }
 
 // wb/link.js
-import { chmod, mkdir as mkdir8, readFile as readFile7, rename as rename2, rm as rm6, stat as stat7, writeFile as writeFile6 } from "node:fs/promises";
-import { homedir as homedir4 } from "node:os";
-import { dirname as dirname9, join as join13 } from "node:path";
+import { chmod, mkdir as mkdir8, readFile as readFile7, rename as rename2, rm as rm6, stat as stat8, writeFile as writeFile6 } from "node:fs/promises";
+import { homedir as homedir5 } from "node:os";
+import { dirname as dirname10, join as join14 } from "node:path";
 var LOCAL = "http://127.0.0.1:";
 var MAX_OUTPUT = 8192;
 function modelsFile(env = process.env) {
-  return join13(env.WORKBUDDY_CONFIG_DIR || join13(homedir4(), ".workbuddy"), "models.json");
+  return join14(env.WORKBUDDY_CONFIG_DIR || join14(homedir5(), ".workbuddy"), "models.json");
 }
 async function readList(file) {
   let text2;
@@ -3836,8 +4156,8 @@ async function edit(file, change) {
   const list = await readList(file);
   const next = change(list);
   if (next === list) return;
-  await mkdir8(dirname9(file), { recursive: true });
-  const mode = ((await stat7(file).catch(() => null))?.mode ?? 384) & 511;
+  await mkdir8(dirname10(file), { recursive: true });
+  const mode = ((await stat8(file).catch(() => null))?.mode ?? 384) & 511;
   const tmp = `${file}.${process.pid}.tmp`;
   await writeFile6(tmp, `${JSON.stringify(next, null, 2)}
 `, { mode });
@@ -3903,12 +4223,12 @@ function workbuddyLink(recordFile, file = modelsFile()) {
 
 // wb/daemon.js
 var WB_CONTEXTS = [131072, 65536];
-var ALLOWED = /* @__PURE__ */ new Set(["state", "log", "model/download", "model/import", "model/delete", "model/start", "model/stop", "job/cancel", "settings", "open-folder"]);
+var ALLOWED = /* @__PURE__ */ new Set(["state", "log", "model/download", "model/import", "model/pick", "model/delete", "model/start", "model/stop", "job/cancel", "settings", "open-folder"]);
 var WATCH_MS = 5e3;
 function dataRoot2(env = process.env) {
-  return env.WORKBUDDY_LOCAL_MODEL_HOME || join14(homedir5(), ".bdmx", "workbuddy-local-model");
+  return env.WORKBUDDY_LOCAL_MODEL_HOME || join15(homedir6(), ".bdmx", "workbuddy-local-model");
 }
-var infoFile = (root) => join14(root, "daemon.json");
+var infoFile = (root) => join15(root, "daemon.json");
 function alive2(pid) {
   try {
     process.kill(pid, 0);
@@ -3930,7 +4250,7 @@ async function takeLock(file) {
       const text2 = await readFile8(file, "utf8").catch(() => null);
       const pid = Number(text2);
       if (pid > 0 && pid !== process.pid && alive2(pid)) return false;
-      if (!text2 && Date.now() - ((await stat8(file).catch(() => null))?.mtimeMs ?? 0) < 1e4) return false;
+      if (!text2 && Date.now() - ((await stat9(file).catch(() => null))?.mtimeMs ?? 0) < 1e4) return false;
       if (await readFile8(file, "utf8").catch(() => null) !== text2) continue;
       await rm7(file, { force: true });
     }
@@ -3941,7 +4261,7 @@ async function runDaemon({ watch = [] } = {}) {
   const root = dataRoot2();
   process.env.LOCAL_MODEL_HOME = root;
   await mkdir9(root, { recursive: true });
-  const lockFile = join14(root, "daemon.lock");
+  const lockFile = join15(root, "daemon.lock");
   let locked = false;
   for (let i = 0; i < 30 && !(locked = await takeLock(lockFile)); i++) await new Promise((r) => setTimeout(r, 500));
   if (!locked) {
@@ -3949,8 +4269,8 @@ async function runDaemon({ watch = [] } = {}) {
     return;
   }
   let desk;
-  const link2 = workbuddyLink(join14(root, "workbuddy-entry.json"));
-  const dshBlobs = join14(process.env.DSH_HOME || join14(homedir5(), ".dsh"), "local-model", "blobs");
+  const link2 = workbuddyLink(join15(root, "workbuddy-entry.json"));
+  const dshBlobs = join15(process.env.DSH_HOME || join15(homedir6(), ".dsh"), "local-model", "blobs");
   desk = new Desk(null, { link: link2, contexts: WB_CONTEXTS, roots: { ...searchRoots(), dsh: [dshBlobs] } });
   await link2.read().catch(() => {
   });
@@ -4066,9 +4386,9 @@ async function hostPid() {
   return /^cmd\.exe$/i.test(name || "") && Number(parent) > 0 ? Number(parent) : process.ppid;
 }
 async function spawnDaemon(root, entry, watchPid) {
-  await mkdir10(join15(root, "logs"), { recursive: true });
-  const out = openSync(join15(root, "logs", "daemon.log"), "a");
-  const child = spawn4(process.execPath, [entry, "daemon", "--watch", String(watchPid)], {
+  await mkdir10(join16(root, "logs"), { recursive: true });
+  const out = openSync(join16(root, "logs", "daemon.log"), "a");
+  const child = spawn5(process.execPath, [entry, "daemon", "--watch", String(watchPid)], {
     detached: true,
     stdio: ["ignore", out, out],
     windowsHide: true,
@@ -4115,7 +4435,7 @@ var DaemonClient = class {
       info = await readInfo(this.root);
       if (await ping(info)) return info;
     }
-    throw new Error(`\u672C\u5730\u6A21\u578B\u540E\u53F0\u6CA1\u80FD\u542F\u52A8\uFF0C\u65E5\u5FD7\u5728 ${join15(this.root, "logs", "daemon.log")}`);
+    throw new Error(`\u672C\u5730\u6A21\u578B\u540E\u53F0\u6CA1\u80FD\u542F\u52A8\uFF0C\u65E5\u5FD7\u5728 ${join16(this.root, "logs", "daemon.log")}`);
   }
   async raw(method, path, body) {
     const res = await fetch(`http://127.0.0.1:${this.info.port}/${path}`, {
@@ -4212,6 +4532,11 @@ var TOOLS = [
     }
   },
   {
+    name: "local_model_pick_file",
+    description: "\u5728\u7528\u6237\u7684\u7535\u8111\u4E0A\u5F39\u51FA\u7CFB\u7EDF\u7684\u9009\u62E9\u6587\u4EF6\u7A97\u53E3\uFF0C\u8BA9\u7528\u6237\u81EA\u5DF1\u70B9\u4E2D\u5DF2\u7ECF\u4E0B\u597D\u7684\u6A21\u578B\u6587\u4EF6\uFF08.gguf\uFF09\uFF0C\u6838\u5BF9\u901A\u8FC7\u5C31\u88C5\u597D\u5E76\u542F\u52A8\u3002\u7528\u6237\u8BF4\u300C\u6211\u81EA\u5DF1\u9009\u6587\u4EF6\u300D\u300C\u6587\u4EF6\u6211\u4E0B\u597D\u4E86\u300D\u300C\u5938\u514B\u4E0B\u5230\u522B\u7684\u6587\u4EF6\u5939\u4E86\u300D\uFF0C\u6216\u8005\u627E\u4E0D\u5230\u6587\u4EF6\u5728\u54EA\u3001\u4E0D\u4F1A\u586B\u6587\u4EF6\u5939\u65F6\u7528\u3002\u5B83\u4E0D\u4F1A\u7B49\u7528\u6237\u9009\u5B8C\u5C31\u8FD4\u56DE\uFF0C\u7528\u6237\u9009\u597D\u4EE5\u540E\u7528 local_model_progress \u770B\u7ED3\u679C\u3002",
+    inputSchema: { type: "object", properties: { model_id: { type: "string", description: "\u8FD9\u4E2A\u6587\u4EF6\u662F\u54EA\u4E2A\u6A21\u578B\u7684\uFF1B\u4E0D\u586B\u5C31\u662F\u6B63\u5728\u7B49\u5938\u514B\u4E0B\u8F7D\u7684\u90A3\u4E2A" } } }
+  },
+  {
     name: "local_model_progress",
     description: "\u67E5\u770B\u4E0B\u8F7D\u3001\u5BFC\u5165\u3001\u542F\u52A8\u7684\u8FDB\u5EA6\uFF0C\u4EE5\u53CA\u6A21\u578B\u662F\u5426\u5DF2\u5728\u8FD0\u884C\u3002wait_seconds \u53EF\u4EE5\u7B49\u4E00\u4F1A\u513F\u518D\u8FD4\u56DE\uFF08\u6700\u591A 50 \u79D2\uFF09\uFF0C\u6709\u53D8\u5316\u4F1A\u63D0\u524D\u8FD4\u56DE\u3002",
     inputSchema: { type: "object", properties: { wait_seconds: { type: "number", description: "\u6700\u591A\u7B49\u591A\u5C11\u79D2\uFF0C0 \u5230 50\uFF0C\u9ED8\u8BA4 0" } } }
@@ -4279,12 +4604,23 @@ async function callTool(daemon, name, args2 = {}) {
       if (job.kind === "download" && job.via === "quark") {
         return `${warn}\u8BF7\u7528\u6237\u7167\u7740\u505A\uFF1A
 1. \u6253\u5F00 ${m.quark} \uFF0C\u767B\u5F55\u5938\u514B\uFF0C\u70B9\u300C\u4E0B\u8F7D\u300D\u6309\u94AE\u3002
-2. \u5938\u514B\u95EE\u5B58\u5230\u54EA\u91CC\u65F6\uFF0C\u9009${st.quarkFolder.text}\u3002\u5B58\u5230\u4E86\u522B\u5904\u7684\u8BDD\uFF0C\u7528 local_model_settings \u7684 quark_dir \u6539\u8FC7\u6765\u3002
+2. \u5938\u514B\u95EE\u5B58\u5230\u54EA\u91CC\u65F6\uFF0C\u9009${st.quarkFolder.text}\u3002\u5B58\u5230\u4E86\u522B\u5904\u4E5F\u6CA1\u5173\u7CFB\uFF0C\u4E0B\u5B8C\u540E\u8BF4\u4E00\u58F0\u300C\u6211\u81EA\u5DF1\u9009\u6587\u4EF6\u300D\uFF0C\u5C31\u7528 local_model_pick_file \u5F39\u51FA\u7A97\u53E3\u8BA9\u7528\u6237\u9009\uFF08\u4E5F\u53EF\u4EE5\u7528 local_model_settings \u7684 quark_dir \u6539\u6587\u4EF6\u5939\uFF09\u3002
 ${m.quarkNeeds}
 \u4E0B\u5B8C\u4F1A\u81EA\u52A8\u6838\u5BF9\u3001\u542F\u52A8\u5E76\u52A0\u5230 WorkBuddy \u7684\u6A21\u578B\u5217\u8868\u3002`;
       }
       const what = args2.folder ? `\u4ECE ${args2.folder} \u5BFC\u5165` : m.installed ? "\u542F\u52A8" : m.found ? `\u4ECE${m.found.label}\u5BFC\u5165\uFF08\u4E0D\u7528\u91CD\u65B0\u4E0B\u8F7D\uFF09` : `\u4ECE\u9B54\u642D\u4E0B\u8F7D\uFF08${gb2(m.missingBytes)}\uFF09`;
       return `${warn}\u5DF2\u5F00\u59CB\uFF1A${m.name}\uFF0C${what}\uFF0C\u5B8C\u6210\u540E\u81EA\u52A8\u542F\u52A8\u5E76\u52A0\u5230 WorkBuddy \u7684\u6A21\u578B\u5217\u8868\u3002\u4EFB\u52A1\u5728\u540E\u53F0\u8FD0\u884C\uFF0C\u5173\u6389\u8FD9\u4E2A\u5BF9\u8BDD\u4E5F\u4E0D\u4F1A\u4E2D\u65AD\u3002\u5F53\u524D\uFF1A${job.message}\u3002\u7528 local_model_progress \u67E5\u8FDB\u5EA6\u3002`;
+    }
+    case "local_model_pick_file": {
+      const st = await state();
+      if (!st.support.ok) return st.support.reason;
+      const id = args2.model_id || st.jobs.find((j) => j.status === "running" && j.via === "quark" && !j.arrived)?.target;
+      if (!id) return "\u5148\u95EE\u7528\u6237\u8FD9\u4E2A\u6587\u4EF6\u662F\u54EA\u4E2A\u6A21\u578B\u7684\uFF0C\u518D\u5E26\u4E0A model_id \u8C03\u7528\u4E00\u6B21\u3002id \u7528 local_model_overview \u67E5\u3002";
+      const m = st.models.find((x) => x.id === id);
+      if (!m) return `\u6CA1\u6709 id \u4E3A ${id} \u7684\u6A21\u578B\uFF08\u53BB\u62D2\u7B54\u7248\u8981\u5148\u6253\u5F00 show_uncensored\uFF09\u3002\u5148\u8C03\u7528 local_model_overview \u770B\u53EF\u9009\u7684 id\u3002`;
+      if (m.installed) return `${m.name} \u5DF2\u7ECF\u88C5\u597D\u4E86\uFF0C\u4E0D\u7528\u518D\u9009\u6587\u4EF6\u3002\u8981\u542F\u52A8\u5C31\u8C03\u7528 local_model_setup\u3002`;
+      const { job } = await daemon.post("model/pick", { id, autoStart: true });
+      return `\u8BF7\u7528\u6237\u73B0\u5728\u770B\u5C4F\u5E55\uFF1A${job.message}\u3002\u9009\u7684\u662F\u300C${m.name}\u300D\u7684\u6587\u4EF6\uFF0C\u9009\u597D\u540E\u4F1A\u81EA\u52A8\u6838\u5BF9\u3001\u542F\u52A8\u5E76\u52A0\u5230 WorkBuddy \u7684\u6A21\u578B\u5217\u8868\uFF0C\u7528\u6237\u539F\u6765\u7684\u6587\u4EF6\u4E0D\u4F1A\u52A8\u3002\u7528\u6237\u8BF4\u9009\u597D\u4E86\uFF0C\u518D\u7528 local_model_progress \u770B\u7ED3\u679C\u3002\u7A97\u53E3\u6253\u4E0D\u5F00\u7684\u8BDD\uFF0C\u95EE\u7528\u6237\u6587\u4EF6\u5728\u54EA\u4E2A\u6587\u4EF6\u5939\uFF0C\u7528 local_model_setup \u7684 folder \u5BFC\u5165\u3002`;
     }
     case "local_model_progress": {
       const wait = Math.max(0, Math.min(50, Number(args2.wait_seconds) || 0));
@@ -4333,7 +4669,7 @@ ${m.quarkNeeds}
 }
 
 // wb/main.js
-var VERSION = true ? "0.1.15" : "dev";
+var VERSION = true ? "0.1.16" : "dev";
 function serveMcp() {
   const daemon = new DaemonClient(fileURLToPath2(import.meta.url));
   daemon.ensure().catch((err) => process.stderr.write(`${err.message}

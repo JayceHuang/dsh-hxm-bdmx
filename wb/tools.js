@@ -83,6 +83,11 @@ export const TOOLS = [
     },
   },
   {
+    name: 'local_model_pick_file',
+    description: '在用户的电脑上弹出系统的选择文件窗口，让用户自己点中已经下好的模型文件（.gguf），核对通过就装好并启动。用户说「我自己选文件」「文件我下好了」「夸克下到别的文件夹了」，或者找不到文件在哪、不会填文件夹时用。它不会等用户选完就返回，用户选好以后用 local_model_progress 看结果。',
+    inputSchema: { type: 'object', properties: { model_id: { type: 'string', description: '这个文件是哪个模型的；不填就是正在等夸克下载的那个' } } },
+  },
+  {
     name: 'local_model_progress',
     description: '查看下载、导入、启动的进度，以及模型是否已在运行。wait_seconds 可以等一会儿再返回（最多 50 秒），有变化会提前返回。',
     inputSchema: { type: 'object', properties: { wait_seconds: { type: 'number', description: '最多等多少秒，0 到 50，默认 0' } } },
@@ -154,10 +159,21 @@ export async function callTool(daemon, name, args = {}) {
       else job = (await daemon.post('model/download', { id, autoStart: true, via: m.uncensored ? 'quark' : '' })).job
       if (args.folder && job.kind === 'download') return `${m.name} 正在下载或安装，这次没有从文件夹导入。当前：${job.message}。用 local_model_progress 查进度。`
       if (job.kind === 'download' && job.via === 'quark') {
-        return `${warn}请用户照着做：\n1. 打开 ${m.quark} ，登录夸克，点「下载」按钮。\n2. 夸克问存到哪里时，选${st.quarkFolder.text}。存到了别处的话，用 local_model_settings 的 quark_dir 改过来。\n${m.quarkNeeds}\n下完会自动核对、启动并加到 WorkBuddy 的模型列表。`
+        return `${warn}请用户照着做：\n1. 打开 ${m.quark} ，登录夸克，点「下载」按钮。\n2. 夸克问存到哪里时，选${st.quarkFolder.text}。存到了别处也没关系，下完后说一声「我自己选文件」，就用 local_model_pick_file 弹出窗口让用户选（也可以用 local_model_settings 的 quark_dir 改文件夹）。\n${m.quarkNeeds}\n下完会自动核对、启动并加到 WorkBuddy 的模型列表。`
       }
       const what = args.folder ? `从 ${args.folder} 导入` : m.installed ? '启动' : m.found ? `从${m.found.label}导入（不用重新下载）` : `从魔搭下载（${gb(m.missingBytes)}）`
       return `${warn}已开始：${m.name}，${what}，完成后自动启动并加到 WorkBuddy 的模型列表。任务在后台运行，关掉这个对话也不会中断。当前：${job.message}。用 local_model_progress 查进度。`
+    }
+    case 'local_model_pick_file': {
+      const st = await state()
+      if (!st.support.ok) return st.support.reason
+      const id = args.model_id || st.jobs.find(j => j.status === 'running' && j.via === 'quark' && !j.arrived)?.target
+      if (!id) return '先问用户这个文件是哪个模型的，再带上 model_id 调用一次。id 用 local_model_overview 查。'
+      const m = st.models.find(x => x.id === id)
+      if (!m) return `没有 id 为 ${id} 的模型（去拒答版要先打开 show_uncensored）。先调用 local_model_overview 看可选的 id。`
+      if (m.installed) return `${m.name} 已经装好了，不用再选文件。要启动就调用 local_model_setup。`
+      const { job } = await daemon.post('model/pick', { id, autoStart: true })
+      return `请用户现在看屏幕：${job.message}。选的是「${m.name}」的文件，选好后会自动核对、启动并加到 WorkBuddy 的模型列表，用户原来的文件不会动。用户说选好了，再用 local_model_progress 看结果。窗口打不开的话，问用户文件在哪个文件夹，用 local_model_setup 的 folder 导入。`
     }
     case 'local_model_progress': {
       const wait = Math.max(0, Math.min(50, Number(args.wait_seconds) || 0))

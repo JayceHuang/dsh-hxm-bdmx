@@ -15,6 +15,7 @@ description: 在这台电脑上装、启动、停止本地大模型（千问、�
 
 - `local_model_overview`：电脑配置、每个模型在这台电脑上能不能跑、推荐哪个、已下载哪些、正在运行什么。任何本地模型的问题先调它。
 - `local_model_setup`：一步装好并启动（已下载就启动，电脑里有就导入，否则从网上下载，完成后自动启动并加到 WorkBuddy 的模型列表）。不填 `model_id` 用推荐的。
+- `local_model_pick_file`：在用户电脑上弹出系统的选择文件窗口，让用户自己点中下好的模型文件，核对通过就装好并启动。用户说「我自己选文件」「我下好了」「夸克存到别的地方了」时用它，不要让用户去抄文件夹地址。正在等夸克下载时不用填 `model_id`。窗口可能被 WorkBuddy 挡住，把返回里「去哪找窗口」那句告诉用户；用户说选好了，再用 `local_model_progress` 看结果，选错了会说明原因，可以再弹一次。
 - `local_model_progress`：看进度，`wait_seconds` 最多等 50 秒。
 - `local_model_stop`、`local_model_cancel`、`local_model_delete`、`local_model_settings`。
 
@@ -33,5 +34,5 @@ description: 在这台电脑上装、启动、停止本地大模型（千问、�
 - 工具返回「插件已更新，请完全退出 WorkBuddy 再打开」时，把这句话告诉用户就停下，不要反复重试。
 - 关掉 WorkBuddy 时模型一起关掉；下次打开、新建对话时会自动启动上次用的模型，需要等它加载好再发消息。
 - 不要在用户没要求时调用 `local_model_stop` 或 `local_model_delete`。删除前确认是哪一个。
-- 去拒答版默认不列出，只有用户明确要求时才用 `local_model_settings` 打开 `show_uncensored`，并说明它可能生成不当内容。只能由用户自己从夸克网盘下载：`local_model_setup` 会返回链接和两步操作，原样告诉用户，由用户在夸克里下载，下完会自动装好。大的几个没有夸克会员的网盘放不下，先跟用户说清楚。
+- 去拒答版默认不列出，只有用户明确要求时才用 `local_model_settings` 打开 `show_uncensored`，并说明它可能生成不当内容。只能由用户自己从夸克网盘下载：`local_model_setup` 会返回链接和两步操作，原样告诉用户，由用户在夸克里下载，下完会自动装好；没有自动装，多半是存到了别的文件夹，用 `local_model_pick_file` 让用户自己选。大的几个没有夸克会员的网盘放不下，先跟用户说清楚。
 - 对话内容不出这台电脑，但插件每天最多一次向 bdmx.ai 报一个匿名计数，用来统计有多少人在用：发插件版本、系统类型和芯片架构、显卡后端、每月更换的随机编号，和来自 WorkBuddy 版的标记；不发对话、文件、文件名、用户名和账号。用户问到隐私或联网时照实说；不想发，就用 `local_model_settings` 把 `daily_count` 设成 false，之后不再发送。

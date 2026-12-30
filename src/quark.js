@@ -16,7 +16,7 @@ import { GiB, isMac, isWin, runCapture } from './paths.js'
 /** What an account that pays nothing can keep. */
 const FREE_DRIVE = 10 * GiB
 /** Endings of a file the client is still downloading ("name-1a2b3c4d5e6f.gguf.qkdownloading"), or a browser. */
-const UNDER_WAY = /\.(qkdownloading|downloading|crdownload)$/
+export const UNDER_WAY = /\.(qkdownloading|downloading|crdownload)$/
 
 /** A share, which is the only kind of address the page opens. */
 export const isShare = v => typeof v === 'string' && /^https:\/\/pan\.quark\.cn\/s\/[0-9a-zA-Z]{6,40}(\?pwd=[0-9a-zA-Z]{4})?$/.test(v)
@@ -72,14 +72,16 @@ function unreadable(dir, err) {
 /**
  * Wait until the client has finished a file, however long that takes, and have take(path) fetch it. take answers with
  * nothing when the file turns out to be another one: it is left alone and the wait goes on.
- * folder() is asked on every look, because the user may correct the folder meanwhile.
- * @param {{folder:()=>Promise<{dir:string, text:string}>, name:string, size:number, signal:AbortSignal, take:(path:string)=>Promise<any>, onStatus?:(text:string)=>void, everyMs?:number}} o
+ * folder() is asked on every look, because the user may correct the folder meanwhile. here() tells that the file has come
+ * another way: the user picked it (pick.js).
+ * @param {{folder:()=>Promise<{dir:string, text:string}>, name:string, size:number, signal:AbortSignal, take:(path:string)=>Promise<any>, here?:()=>boolean, onStatus?:(text:string)=>void, everyMs?:number}} o
  */
-export async function fromClient({ folder, name, size, signal, take, onStatus = () => {}, everyMs = 3000 }) {
+export async function fromClient({ folder, name, size, signal, take, here = () => false, onStatus = () => {}, everyMs = 3000 }) {
   const dot = name.lastIndexOf('.')
   const wrong = new Set()
   let last = new Map()
   for (;;) {
+    if (here()) return true
     const { dir, text } = await folder()
     let say = `在夸克网页里点「下载」按钮，夸克问存到哪里时，选${text}`
     const files = (await filesIn(dir).catch((err) => { say = unreadable(dir, err); return [] })).filter(f => f.name.startsWith(name.slice(0, dot)))

@@ -20,7 +20,7 @@ import { workbuddyLink } from './link.js'
 /** WorkBuddy's first turn alone is about 34K tokens (measured 2026-12-10): 64K is the least that leaves room to work. */
 export const WB_CONTEXTS = [131072, 65536]
 /** What an MCP server may ask for. The DSH page's other routes (self-update from npm, uploads) do not apply here. */
-const ALLOWED = new Set(['state', 'log', 'model/download', 'model/import', 'model/delete', 'model/start', 'model/stop', 'job/cancel', 'settings', 'open-folder'])
+const ALLOWED = new Set(['state', 'log', 'model/download', 'model/import', 'model/pick', 'model/delete', 'model/start', 'model/stop', 'job/cancel', 'settings', 'open-folder'])
 const WATCH_MS = 5000
 
 /**

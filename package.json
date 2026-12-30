@@ -1,8 +1,8 @@
 {
   "name": "dsh-hxm-bdmx",
-  "version": "0.1.15",
+  "version": "0.1.16",
   "description": "DeepSeek Harness 本地模型：按你的电脑配置推荐能跑的模型，一键下载、启动，并接入 DSH 当默认模型。Windows / macOS / Linux。",
-  "updateNotes": "去拒答版改从夸克网盘下载，不再从海外下；官方版的备用下载源更稳，不会下完才发现文件对不上；等夸克下载时，可以直接导入电脑里已有的文件。",
+  "updateNotes": "夸克下好的文件，不管存在哪，点「选择文件」找到它就能装，不用再填地址。去拒答版现在只从夸克网盘下载。",
   "type": "module",
   "main": "src/host.js",
   "exports": {

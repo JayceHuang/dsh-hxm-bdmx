@@ -49,7 +49,24 @@ export function JobProgress({ job, onChanged, onRetry, big }) {
   )
 }
 
-export function ImportForm({ model, onDone, onCancel }) {
+/**
+ * 选择文件 first, typing the folder behind a click. `fallback`: this computer could not show the window, so the box to
+ * type in is there without asking for it.
+ */
+export function PickOrType({ picking, onPick, fallback, children }) {
+  const [typing, setTyping] = React.useState(false)
+  return (
+    <>
+      <div className="lm-row">
+        <Button small kind={fallback ? 'normal' : 'primary'} disabled={isRunning(picking)} onClick={onPick}>选择文件</Button>
+        {fallback ? null : <button type="button" className="lm-link lm-mid" aria-expanded={typing} onClick={() => setTyping(v => !v)}>{typing ? '收起手动填' : '手动填文件夹'}</button>}
+      </div>
+      {typing || fallback ? children : null}
+    </>
+  )
+}
+
+export function ImportForm({ model, picking, onPick, fallback, onDone, onCancel }) {
   const [dir, setDir] = React.useState('')
   const files = model.files?.map(f => f.split('/').pop()) || []
   const go = async () => {
@@ -58,13 +75,15 @@ export function ImportForm({ model, onDone, onCancel }) {
   }
   return (
     <div className="lm-import">
-      <p className="lm-small lm-muted">如果你已经用别的软件下载过这个模型，填它所在的文件夹，我们会核对文件是否完整，核对通过就直接用，不再重复下载。</p>
-      <div className="lm-row">
-        <input className="lm-grow" placeholder="例如 /Users/你的名字/models 或 D:\models" value={dir} onChange={e => setDir(e.target.value)} />
-        <Button small kind="primary" disabled={!dir.trim()} onClick={go}>开始核对</Button>
-        <Button small kind="ghost" onClick={onCancel}>取消</Button>
-      </div>
+      <p className="lm-small lm-muted">如果你已经用别的软件下载过这个模型，点「选择文件」找到它。我们会核对文件是否完整，核对通过就直接用，不再重复下载，也不会动你原来的文件。</p>
+      <PickOrType picking={picking} onPick={onPick} fallback={fallback}>
+        <div className="lm-row">
+          <input className="lm-grow" placeholder="文件所在的文件夹，例如 /Users/你的名字/models 或 D:\models" value={dir} onChange={e => setDir(e.target.value)} />
+          <Button small disabled={!dir.trim()} onClick={go}>开始核对</Button>
+        </div>
+      </PickOrType>
       {files.length ? <p className="lm-small lm-muted">需要的文件：{files.join('、')}</p> : null}
+      <button type="button" className="lm-link" onClick={onCancel}>收起</button>
     </div>
   )
 }

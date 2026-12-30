@@ -279,8 +279,23 @@ export async function adoptFile(file, { blobsDir, sha256s, size, signal, onBytes
   if ((await sizeOf(file)) !== size) return null
   const digest = await hashFile(file, { signal, onBytes })
   if (!accepted.includes(digest)) return null
-  await mkdir(blobsDir, { recursive: true })
-  await placeBlob(file, blobPath(blobsDir, digest), onCopy)
-  signal?.throwIfAborted() // a copy cannot be cut short: cancelled meanwhile, it ends here
+  await storeFile(file, blobsDir, digest, { signal, onCopy })
   return digest
+}
+
+/**
+ * Put a file whose hash was just checked into the store. One at a time per blob: the user may pick the very file the
+ * wait for Quark has found by itself, and two copies from another disk would write into each other.
+ */
+export async function storeFile(file, blobsDir, digest, { signal = new AbortController().signal, onCopy } = {}) {
+  const blob = blobPath(blobsDir, digest)
+  await mkdir(blobsDir, { recursive: true })
+  let waited = false
+  await withLock(blob, signal, () => { waited = true }, async () => {
+    if (waited && existsSync(blob)) return // whoever we waited for has just checked and stored it
+    const [a, b] = await Promise.all([file, blob].map(f => stat(f, { bigint: true }).catch(() => null)))
+    if (a && b && a.dev === b.dev && a.ino === b.ino) return // the same file already: placing it would delete it first
+    await placeBlob(file, blob, onCopy)
+  })
+  signal.throwIfAborted() // a copy cannot be cut short: cancelled meanwhile, it ends here
 }

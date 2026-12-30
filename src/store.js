@@ -20,6 +20,8 @@ export const DEFAULT_STATE = {
   active: null,
   /** The folder the user's Quark client saves to; '' for the usual one. */
   quarkDir: '',
+  /** The folder of the last file the user picked (pick.js): the window opens there next time. */
+  pickDir: '',
   /** Downloads that have not finished, by model id ({ [id]: { autoStart, whole, via } }): picked up again when DSH starts. */
   pending: {},
   /** Refresh the model list from the web (a signed file; nothing about this computer is sent). */

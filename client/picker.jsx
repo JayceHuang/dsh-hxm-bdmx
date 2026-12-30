@@ -3,7 +3,7 @@
 // its own "详情".
 import React from 'react'
 import { gb, isRunning, post } from './api.js'
-import { ImportForm, JobProgress } from './models.jsx'
+import { ImportForm, JobProgress, PickOrType } from './models.jsx'
 import { attempt, Button, toast } from './ui.jsx'
 import { FitBadge, fitMeaning, Meter, ModelMark } from './viz.jsx'
 
@@ -28,18 +28,21 @@ function FromQuark({ model, folder, onPick, onCancel }) {
   )
 }
 
-/** While the Quark client downloads: the way back to its page, and the folder it saves to when that is another one. */
-function QuarkWait({ share, dir, reload }) {
+/** While the Quark client downloads: the way back to its page, and what to do when it saved the file somewhere else. */
+function QuarkWait({ share, dir, picking, onPick, fallback, reload }) {
   const [text, setText] = React.useState(dir)
   React.useEffect(() => { setText(dir) }, [dir])
   return (
     <div className="lm-import">
-      <p className="lm-small lm-muted">{share ? <>没看到夸克的网页？<a href={share} target="_blank" rel="noreferrer">再打开一次</a>。</> : null}插件在等下面这个文件夹里出现下好的文件。夸克要是存到了别处，就在这里改成那个文件夹：</p>
-      <div className="lm-row">
-        <input className="lm-grow" value={text} onChange={e => setText(e.target.value)} />
-        <Button small disabled={!text.trim() || text.trim() === dir} onClick={() => attempt(() => post('settings', { quarkDir: text }), '已改好，会在这个文件夹里等').then(reload)}>改成这个</Button>
-      </div>
-      <p className="lm-small lm-muted">装好以后，你网盘里和这个文件夹里的那份都可以删掉，不影响使用。</p>
+      <p className="lm-small lm-muted">{share ? <>没看到夸克的网页？<a href={share} target="_blank" rel="noreferrer">再打开一次</a>。</> : null}插件在等「{dir}」里出现下好的文件，出现了会自动装。夸克存到了别处的话，下完以后点「选择文件」，找到那个文件就行。</p>
+      <PickOrType picking={picking} onPick={onPick} fallback={fallback}>
+        <p className="lm-small lm-muted">或者把插件等的文件夹改成夸克存的那个：</p>
+        <div className="lm-row">
+          <input className="lm-grow" value={text} onChange={e => setText(e.target.value)} />
+          <Button small disabled={!text.trim() || text.trim() === dir} onClick={() => attempt(() => post('settings', { quarkDir: text }), '已改好，会在这个文件夹里等').then(reload)}>改成这个</Button>
+        </div>
+      </PickOrType>
+      <p className="lm-small lm-muted">装好以后，你网盘里和夸克下到电脑上的那份都可以删掉，不影响使用。</p>
     </div>
   )
 }
@@ -53,6 +56,10 @@ function PickRow({ model, pick, state, busy, reload, onStart }) {
   const fit = model.fit
   const job = jobs.find(j => j.key === `model:${model.id}`)
   const fetching = isRunning(job)
+  // 选择文件 for this model: the window, then the check. What was wrong with a file stays until something else is tried.
+  const latest = jobs.find(j => j.key === 'pick')
+  const picked = latest?.target === model.id && (isRunning(latest) || (!model.installed && !(job?.startedAt > latest.startedAt))) ? latest : null
+  const fallback = picked?.status === 'error' && picked.noWindow
   const starting = jobs.find(j => j.key === 'server' && isRunning(j) && j.target === model.id)
   const running = server.running && server.ready && server.modelId === model.id
   const blocked = fit.level === 'no' || model.needsUpdate
@@ -65,6 +72,7 @@ function PickRow({ model, pick, state, busy, reload, onStart }) {
     return attempt(() => post('model/download', { id: model.id, autoStart, via })).then((r) => { if (r && autoStart) toast(via === 'quark' ? '在夸克网页里点「下载」，下完会自动装好并启动' : '开始下载，下完会自动启动'); reload() })
   }
   const useFound = () => attempt(() => post('model/import', { id: model.id, autoStart: true })).then(reload)
+  const choose = () => attempt(() => post('model/pick', { id: model.id })).then(reload)
   const stop = () => attempt(() => post('model/stop'), '已停止，DSH 换回了原来的模型').then(reload)
   // An installed model, or what a download that never finished left on the disk.
   const remove = async () => {
@@ -105,7 +113,8 @@ function PickRow({ model, pick, state, busy, reload, onStart }) {
       {choosing && !fetching && !model.installed ? <FromQuark model={model} folder={state.quarkFolder} onPick={() => fetchIt(choosing.autoStart, 'quark')} onCancel={() => setChoosing(null)} /> : null}
       {starting ? <JobProgress job={starting} onChanged={reload} /> : null}
       <JobProgress job={job} onChanged={reload} onRetry={job?.kind === 'download' ? () => fetchIt(job.autoStart, job.via) : model.found ? useFound : () => { setOpen(true); setImporting(true) }} />
-      {fetching && job.via === 'quark' && !job.arrived ? <QuarkWait share={model.quark} dir={state.quarkFolder?.dir || ''} reload={reload} /> : null}
+      <JobProgress job={picked} onChanged={reload} onRetry={fallback ? null : choose} />
+      {fetching && job.via === 'quark' && !job.arrived ? <QuarkWait share={model.quark} dir={state.quarkFolder?.dir || ''} picking={latest} onPick={choose} fallback={fallback} reload={reload} /> : null}
       {open ? (
         <div className="lm-pick-more">
           <p className="lm-small">{fitMeaning(fit, model.bench)}</p>
@@ -120,7 +129,7 @@ function PickRow({ model, pick, state, busy, reload, onStart }) {
             {model.installed && !running && !starting ? <Button small onClick={remove}>删除</Button> : null}
             {!model.installed && !fetching && model.freedOnDelete ? <Button small onClick={remove}>{`清掉没下完的部分（${gb(model.freedOnDelete)}）`}</Button> : null}
           </div>
-          {importing && (!fetching || job.waiting) ? <ImportForm model={model} onDone={() => { setImporting(false); reload() }} onCancel={() => setImporting(false)} /> : null}
+          {importing && !model.installed && (!fetching || job.waiting) ? <ImportForm model={model} picking={latest} onPick={choose} fallback={fallback} onDone={() => { setImporting(false); reload() }} onCancel={() => setImporting(false)} /> : null}
         </div>
       ) : null}
     </li>

@@ -205,6 +205,7 @@ export class Library {
     const byClient = f => this.inShare(m, f) && !existsSync(blobPath(this.paths.blobs, f.sha256))
     const [late, now] = [m.files.filter(byClient), m.files.filter(f => !byClient(f))]
     if (late.length && !folder) throw quarkOnly(m)
+    if (!late.length) job.arrived = true
     job.total = this.missingBytes({ files: now })
     job.done = job.total - (await this.remainingBytes({ ...m, files: now })) // a resumed download starts where it stopped
     const shas = {}
@@ -231,6 +232,8 @@ export class Library {
 
   /** Wait for the Quark client to finish a file, check it like any other, and take it over (its own copy stays). */
   async takeFromClient(f, job, signal, folder) {
+    const here = () => this.has(f)
+    if (here()) return // picked by the user while the shared file was being fetched
     const name = basename(f.path)
     const step = arrived => Object.assign(job, { waiting: !arrived, arrived, done: 0, total: arrived ? f.size : 0 })
     const take = async (file) => {
@@ -249,7 +252,7 @@ export class Library {
       return ours
     }
     step(false)
-    await fromClient({ folder, name, size: f.size, signal, take, everyMs: this.lookEveryMs, onStatus: (s) => { job.message = s } }).finally(() => { job.waiting = false })
+    await fromClient({ folder, name, size: f.size, signal, take, here, everyMs: this.lookEveryMs, onStatus: (s) => { job.message = s } }).finally(() => { job.waiting = false })
   }
 
   /** What unfinished downloads of these files left, once the files came another way. One still running keeps its own. */
@@ -263,12 +266,19 @@ export class Library {
   /**
    * Use files the user already has: verify against the current and known older uploads, then link them in.
    * `locate(name)` returns where that file is: a folder search, or paths found in other apps (existing.js).
+   * `ready`: the hashes, by name, of files that were checked and put in the store a moment ago (pick.js).
    */
-  async import(m, locate, job, signal) {
+  async import(m, locate, job, signal, ready = {}) {
     job.total = m.files.reduce((a, f) => a + f.size, 0)
     const shas = {}
     for (const f of m.files) {
       const name = basename(f.path)
+      if (ready[name]) {
+        await placeBlob(blobPath(this.paths.blobs, ready[name]), this.fileDest(m, f))
+        shas[name] = ready[name]
+        job.done += f.size
+        continue
+      }
       const candidate = await locate(name)
       // The file a Qwen4 build shares with the official one is not in its Quark share: ours will do, once checked.
       if (!candidate && this.has(f)) {

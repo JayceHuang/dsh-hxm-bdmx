@@ -30,15 +30,16 @@ function useDeskState() {
   }, [])
   // A download that waits for the user's Quark client may take hours: nothing else has to stand still for it.
   const busy = Boolean(state?.jobs?.some(j => isRunning(j) && !j.waiting))
+  const quick = busy || Boolean(state?.jobs?.some(j => isRunning(j) && j.kind === 'pick')) // the user is at it right now
   React.useEffect(() => { reload() }, [reload])
   // Each look re-reads every model's files on disk: not while the window is in the background (as resting.jsx), and
   // at once when it comes back, so nothing shown is stale.
   React.useEffect(() => {
     const look = () => { if (document.visibilityState === 'visible') reload() }
-    const t = setInterval(look, busy ? 1500 : 6000)
+    const t = setInterval(look, quick ? 1500 : 6000)
     document.addEventListener('visibilitychange', look)
     return () => { clearInterval(t); document.removeEventListener('visibilitychange', look) }
-  }, [busy, reload])
+  }, [quick, reload])
   return { state, error, reload, busy }
 }
 
